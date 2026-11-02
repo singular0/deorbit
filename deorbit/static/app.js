@@ -2693,6 +2693,20 @@ function zoneOf(run) {
 }
 
 /**
+ * Whether the runs of an event are more than one, each of a zone of one floor
+ * plan, which is what the spec lets runs be (6.1), and agree in their
+ * navigation and in minding the no-go lines, which the form has one field for
+ * each; each may be in a mode of its own. The form sets such runs, as it does
+ * the one run of an event.
+ */
+function zoned(runs) {
+  const [first] = runs;
+  const same = (run, part, name) => record(run[part])[name] === record(first[part])[name];
+  return runs.length > 1 && runs.every((run) => floorOf(run) !== null && floorOf(run) === floorOf(first) && zoneOf(run) !== null
+    && same(run, 'settings', 'navigation_mode') && same(run, 'map', 'nogo_enabled'));
+}
+
+/**
  * The zone of a run, as a few words for a line: its name where the server had
  * the robot keep it, which is among the `zones` of one of `plans`, or else how
  * what the robot knows it by begins, the rest of which is told to a pointer
@@ -2769,8 +2783,9 @@ function floorText(uuid, plans, whole = false) {
  * shows it, by what its map is called. One whose map the server
  * does not know is shown by what the robot knows it by: for the row of the
  * event how that begins, the rest of which is told to a pointer that rests on
- * it, and for the event's form `whole`. The row has after it the zone of it
- * that is cleaned, or how many runs there are where there are more than one.
+ * it, and for the event's form `whole`. The row has after it the zones of it
+ * that are cleaned, or how many runs there are where they are more than one and
+ * not zones of one floor plan.
  */
 function floorShown(runs, plans, whole = false) {
   if (runs.length === 0) return none('No runs');
@@ -2778,14 +2793,15 @@ function floorShown(runs, plans, whole = false) {
   const uuid = place && word(place.rank_id);
   const plan = uuid && plans.find((known) => known.rank_uuid === uuid);
   const lost = strays(runs.map(floorOf), plans);
-  const zone = !whole && runs.length === 1 && zoneShown(runs[0], plans);
+  const several = runs.length > 1 && !zoned(runs);
+  const zones = whole || several ? [] : runs.map((run) => zoneShown(run, plans)).filter(Boolean);
   return [
     lost.length > 0 && sign(strayed(lost)),
     place === null ? none() : uuid === null ? none('Unnamed') : plan && mapText(plan.name, plan.start) !== null
       ? mapShown(plan.name, plan.start)
       : whole ? uuid : h('span', { title: uuid }, short(uuid)),
-    !whole && runs.length > 1 && ` · ${runs.length} runs`,
-    ...(zone ? [' · ', zone] : []),
+    !whole && several && ` · ${runs.length} runs`,
+    ...zones.flatMap((zone, n) => [n === 0 ? ' · ' : ', ', zone]),
   ];
 }
 
@@ -2839,11 +2855,17 @@ async function askSchedule(mine, action, label, more = {}) {
   drawRobot(mine);
 }
 
-/** What the form starts from: the event it is to change, or one of a single run on no floor plan when it is to add one. */
+/**
+ * What the form starts from: the event it is to change, or one of a single run
+ * on no floor plan when it is to add one. Of an event the form sets, of one run
+ * or of zones of one floor plan, it has what the first run is set to, and as
+ * `more` the zone and mode of each run after it.
+ */
 function draftOf(event) {
   const runs = event ? runsOf(event) : [{ settings: {}, map: null }];
   const settings = record(runs[0]?.settings);
   const among = (values, value) => (values.includes(value) ? value : values[0]);
+  const set = runs.length === 1 || zoned(runs);
   return {
     id: event ? event.id : null,
     enabled: event ? event.enabled === true : true,
@@ -2851,11 +2873,12 @@ function draftOf(event) {
     time: event && typeof event.time === 'string' ? event.time : '',
     mode: among(MODES, settings.mode),
     navigation: among(NAVIGATION_MODES, settings.navigation_mode),
-    // The floor plan of the event's only run, by what the robot knows it by, or nothing for none; the zone of it
-    // that the run cleans, or nothing for the whole of it; and whether the run minds the floor plan's no-go lines.
-    floor: (runs.length === 1 && floorOf(runs[0])) || '',
-    zone: (runs.length === 1 && floorOf(runs[0]) && zoneOf(runs[0])) || '',
-    nogo: runs.length === 1 && record(runs[0].map).nogo_enabled === true,
+    // The floor plan of the runs, by what the robot knows it by, or nothing for none; the zone of it that the first
+    // cleans, or nothing for the whole of it; and whether the runs mind the floor plan's no-go lines.
+    floor: (set && floorOf(runs[0])) || '',
+    zone: (set && floorOf(runs[0]) && zoneOf(runs[0])) || '',
+    more: set ? runs.slice(1).map((run) => ({ zone: zoneOf(run), mode: among(MODES, record(run.settings).mode) })) : [],
+    nogo: set && record(runs[0].map).nogo_enabled === true,
     runs,
   };
 }
@@ -2885,17 +2908,25 @@ function edit(mine, event) {
 /** Ask for the event in the form to be added, or to be put in place of the one the form was opened on. */
 function save(mine) {
   const plan = mine.schedule;
-  const { id, enabled, time, mode, navigation, floor, zone, nogo, runs } = plan.form;
+  const { id, enabled, time, mode, navigation, floor, zone, more, nogo, runs } = plan.form;
   const label = id === null ? 'Add event' : 'Save event';
   const days = DAYS.map(([name]) => name).filter((name) => plan.form.days.includes(name));
   if (days.length === 0) {
     report(mine, 'schedule', { tone: 'bad', text: `${label}: choose at least one day` });
     return;
   }
-  // The form has the settings, the floor plan and the zone of an event's only run. The runs of an event with more go back as the robot gave them.
-  const changed = runs.length === 1
-    ? [{ ...runs[0], settings: { mode, navigation_mode: navigation }, map: placed(floor, zone, nogo) }]
-    : runs;
+  const zones = [zone, ...more.map((later) => later.zone)];
+  if (new Set(zones).size < zones.length) {
+    report(mine, 'schedule', { tone: 'bad', text: `${label}: choose each zone once` });
+    return;
+  }
+  // The form has the settings, the floor plan and the zone of an event's only run, or of each run of an event of zones of
+  // one floor plan, which share the navigation and the no-go lines. The runs of any other event go back as the robot gave them.
+  const settings = (chosen) => ({ mode: chosen, navigation_mode: navigation });
+  const changed = runs.length === 1 || zoned(runs) ? [
+    { ...runs[0], settings: settings(mode), map: placed(floor, zone, nogo) },
+    ...more.map((later) => ({ settings: settings(later.mode), map: placed(floor, later.zone, nogo) })),
+  ] : runs;
   const event = sent({ id, enabled, days, time, runs: changed });
   askSchedule(mine, id === null ? 'add' : 'update', label, { event: JSON.stringify(event) });
 }
@@ -3031,9 +3062,9 @@ function placeField(focus, floors, floor, zone, choose) {
 }
 
 /** The field that chooses the mode a run cleans in, as a list to stand beside the one of its area. `set` is told of a choice. */
-function modeField(focus, chosen, set) {
+function modeField(focus, chosen, set, label = 'Mode') {
   return h('select', {
-    'aria-label': 'Mode',
+    'aria-label': label,
     'data-focus': focus,
     onchange: ({ target }) => set(target.value),
   }, MODES.map((mode) => h('option', { value: mode, selected: mode === chosen }, mode)));
@@ -3047,8 +3078,11 @@ function modeField(focus, chosen, set) {
  * What is entered goes to the draft as it is entered, and a new page draws the
  * form from that. `event` is the event as the robot gave it, which a form that
  * adds one has none of. `plans` are the floor plans the server had the robot
- * keep, which an event of one run can be put on, and `back` names the button
- * that opens the form on its draft, which Cancel returns the keyboard to.
+ * keep, which the runs of an event the form sets can be put on, and `back`
+ * names the button that opens the form on its draft, which Cancel returns the
+ * keyboard to. The form sets an event of one run, and one of zones of one
+ * floor plan, whose first zone is chosen with the floor plan and each later
+ * one on a line of its own, each with its mode beside it.
  * Beside the lines is the picture of the floor plan the event is on, where the
  * server had the robot keep that one and so knows the map it was made of, with
  * only the zones the event cleans over it, and the no-go lines where it minds
@@ -3057,18 +3091,24 @@ function modeField(focus, chosen, set) {
 function scheduleForm(mine, robot, plans, event, draft = null, back = null) {
   const plan = mine.schedule;
   const runs = draft ? draft.runs : runsOf(event);
-  const single = runs.length === 1;
-  const own = single ? floorOf(runs[0]) : null;
-  // The zone of that floor plan the run cleans, and whether it minds the floor plan's no-go lines, as the robot gave them.
-  const ownZone = own === null ? null : zoneOf(runs[0]);
+  // Whether the form says all that the runs are set to: the one run of an event of one, or the zones of one floor plan.
+  const formed = runs.length === 1 || zoned(runs);
+  const own = formed ? floorOf(runs[0]) : null;
+  // The zones of that floor plan the runs clean, and whether they mind its no-go lines, as the robot gave them.
+  const ownZones = own === null ? [] : runs.map(zoneOf).filter(Boolean);
   const ownNogo = own !== null && record(runs[0].map).nogo_enabled === true;
-  // The settings, the floor plan and the zone of a run have a field where the event has one run to set them for.
-  const set = draft !== null && single;
-  // The floor plans the robot is not known to have: of an event of one run the one it is on and the one last chosen here.
-  const lost = draft === null ? [] : strays(single ? [own, draft.floor] : runs.map(floorOf), plans);
-  // The zones of a floor plan the run cleans, or was last given here, that the server did not have the robot keep. Each stays
+  // The settings, the floor plan and the zones of the runs have fields where the form says all they are set to.
+  const set = draft !== null && formed;
+  // Whether the event is of several zones of one floor plan, each with a mode of its own.
+  const several = set ? draft.more.length > 0 : zoned(runs);
+  // The floor plans the robot is not known to have: of an event the form sets the one it is on and the one last chosen here.
+  const lost = draft === null ? [] : strays(formed ? [own, draft.floor] : runs.map(floorOf), plans);
+  // The zones of a floor plan the runs clean, or were last given here, that the server did not have the robot keep. Each stays
   // to choose under its floor plan, since a select whose value is none of its options shows another.
-  const unlisted = ({ uuid, zones }) => [...new Set([uuid === own ? ownZone : null, uuid === draft.floor ? draft.zone : null])]
+  const unlisted = ({ uuid, zones }) => [...new Set([
+    ...(uuid === own ? ownZones : []),
+    ...(uuid === draft.floor ? [draft.zone, ...draft.more.map((later) => later.zone)] : []),
+  ])]
     .filter((track) => track && !zones.some((known) => known.track === track))
     .map((track) => ({ track, label: `⚠ ${short(track)} · not listed` }));
   // What there is to choose from: no floor plan, then those, then the ones the server had the robot keep, each with its zones.
@@ -3083,7 +3123,7 @@ function scheduleForm(mine, robot, plans, event, draft = null, back = null) {
     const uuid = set ? draft.floor : runs.length > 0 ? floorOf(runs[0]) : null;
     // Of more runs than one, the zones of each on that floor plan, and its lines where one of them minds them.
     const runsOn = runs.filter((run) => floorOf(run) === uuid);
-    const shown = set ? { zones: draft.zone ? [draft.zone] : [], nogo: draft.nogo }
+    const shown = set ? { zones: [draft.zone, ...draft.more.map((later) => later.zone)].filter(Boolean), nogo: draft.nogo }
       : { zones: runsOn.map(zoneOf).filter(Boolean), nogo: runsOn.some((run) => record(run.map).nogo_enabled === true) };
     const made = plans.find((known) => known.rank_uuid === uuid);
     picture.replaceChildren(...(made ? [drawing(mine, made.map_id, back, shown)] : []));
@@ -3095,59 +3135,126 @@ function scheduleForm(mine, robot, plans, event, draft = null, back = null) {
   });
   // On no floor plan, a run has no no-go lines to mind.
   if (set) nogoField.disabled = draft.floor === '';
-  // On the floor plan the run is on, its no-go lines are as the robot gave them, and on another they are minded where
-  // the server had the robot keep some. Another zone of the floor plan that is chosen leaves them as they are.
-  const choose = (floor, zone) => {
-    if (floor !== draft.floor) draft.nogo = floor === own ? ownNogo : Boolean(plans.find((known) => known.rank_uuid === floor)?.nogo);
-    draft.floor = floor;
-    draft.zone = zone;
-    nogoField.disabled = floor === '';
-    nogoField.checked = draft.nogo;
-    depict();
-  };
   // A line names its field to the eye, and this to a screen reader.
   const pick = (label, focus, on, flip) => h('label', { class: 'pick' },
     h('input', { type: 'checkbox', checked: on, 'data-focus': focus, onchange: ({ target }) => flip(target.checked) }),
     h('span', null, label));
-  const lines = rows([
-    ['Time', draft === null ? plain(event.time) : h('input', {
+  // The zones of the floor plan chosen as its field lists them, which a run after the first is put on one of.
+  const listed = set ? floors.find((each) => each.uuid === draft.floor)?.zones ?? [] : [];
+  // A run after the first: its zone and its mode side by side, as the first run has them, and a button that takes the run out.
+  const later = (each, n) => [
+    line(`Zone ${n + 2}`, h('div', { class: 'slot-fields' },
+      h('select', {
+        'aria-label': `Zone ${n + 2}`,
+        'data-focus': `plan-zone-${n}`,
+        onchange: ({ target }) => {
+          each.zone = listed[Number(target.value)].track;
+          depict();
+        },
+      }, listed.map((known, k) => h('option', { value: String(k), selected: known.track === each.zone }, known.label))),
+      modeField(`plan-zone-${n}-mode`, each.mode, (mode) => { each.mode = mode; }, `Mode of zone ${n + 2}`),
+      h('button', {
+        class: 'button tool',
+        type: 'button',
+        'aria-label': `Remove zone ${n + 2}`,
+        title: 'Remove zone',
+        'data-focus': `plan-zone-${n}-drop`,
+        onclick: () => {
+          getSelection().removeAllRanges();
+          draft.more.splice(n, 1);
+          drawRobot(mine);
+          // To the zone that took its place, or else to Add zone.
+          app.querySelector(`[data-focus="plan-zone-${n < draft.more.length ? n : 'add'}"]`)?.focus();
+        },
+      }, icon('cross')))),
+  ];
+  const laterLines = set ? draft.more.flatMap(later) : [];
+  // The zones the server had the robot keep of the floor plan chosen that no run cleans yet.
+  const left = () => {
+    const chosen = new Set([draft.zone, ...draft.more.map((each) => each.zone)]);
+    return (plans.find((known) => known.rank_uuid === draft.floor)?.zones ?? []).filter((zone) => !chosen.has(zone.track_uuid));
+  };
+  // A run on the first of those, in the mode of the run before it.
+  const addButton = h('button', {
+    class: 'button',
+    type: 'button',
+    'data-focus': 'plan-zone-add',
+    onclick: () => {
+      const [next] = left();
+      if (!next) return;
+      getSelection().removeAllRanges();
+      draft.more.push({ zone: next.track_uuid, mode: (draft.more.at(-1) ?? draft).mode });
+      drawRobot(mine);
+      app.querySelector(`[data-focus="plan-zone-${draft.more.length - 1}"]`)?.focus();
+    },
+  }, icon('plus'), 'Add zone');
+  const addLine = line('', addButton);
+  // Add zone is there while the field of the floor plan chooses a zone, and can be pressed while there is one left.
+  const addable = () => {
+    addLine.hidden = draft.zone === '';
+    addButton.disabled = left().length === 0;
+    addButton.title = addButton.disabled ? 'Add zone: no other zone of this floor plan is listed' : '';
+  };
+  if (set) addable();
+  // On the floor plan the run is on, its no-go lines are as the robot gave them, and on another they are minded where
+  // the server had the robot keep some. Another zone of the floor plan that is chosen leaves them as they are.
+  const choose = (floor, zone) => {
+    if (floor !== draft.floor) draft.nogo = floor === own ? ownNogo : Boolean(plans.find((known) => known.rank_uuid === floor)?.nogo);
+    // The later zones are of the floor plan of the first, so they go once the field chooses no zone of that one. No field draws the page again, so the lines are moved here.
+    if (draft.more.length > 0 && (floor !== draft.floor || zone === '')) {
+      draft.more = [];
+      for (const each of laterLines) each.remove();
+    }
+    draft.floor = floor;
+    draft.zone = zone;
+    nogoField.disabled = floor === '';
+    nogoField.checked = draft.nogo;
+    addable();
+    depict();
+  };
+  const lines = h('dl', { class: 'kv' },
+    line('Time', draft === null ? plain(event.time) : h('input', {
       type: 'time',
       required: '',
       value: draft.time,
       'aria-label': 'Time',
       'data-focus': 'plan-time',
       oninput: ({ target }) => { draft.time = target.value; },
-    })],
-    ['Days', draft === null ? daysOf(event) : h('div', { class: 'picks', role: 'group', 'aria-label': 'Days' },
+    })),
+    line('Days', draft === null ? daysOf(event) : h('div', { class: 'picks', role: 'group', 'aria-label': 'Days' },
       DAYS.map(([name, label]) => pick(label, `plan-${name}`, draft.days.includes(name), (on) => {
         draft.days = on ? [...draft.days, name] : draft.days.filter((day) => day !== name);
-      })))],
-    ['Area', set
+      })))),
+    line('Area', set
       ? h('div', { class: 'slot-fields' }, placeField('plan-floor', floors, draft.floor, draft.zone, choose), modeField('plan-mode', draft.mode, (mode) => { draft.mode = mode; }))
-      : floorShown(runs, plans, true)],
-    // While the event's only run has fields, its mode is beside its area.
-    ...(set ? [] : [['Mode', setting(runs, 'mode')]]),
-    ['Navigation', set
+      : floorShown(runs, plans, true)),
+    // While the runs have fields, the mode of each is beside its area or zone, and runs of zones have theirs under each zone.
+    !set && !several && line('Mode', setting(runs, 'mode')),
+    line('Navigation', set
       ? oneOf('Navigation', 'plan-navigation', NAVIGATION_MODES, draft.navigation, (value) => { draft.navigation = value; })
-      : setting(runs, 'navigation_mode')],
-    ...(set ? [['No-go lines', nogoField]] : [
-      ...(ownZone !== null ? [['Zone', zoneShown(runs[0], plans, true)]] : []),
-      ...(own !== null ? [['No-go lines', flag(record(runs[0].map).nogo_enabled)]] : []),
-    ]),
-    // The columns of an event of more runs than one have what its runs are set to between them.
-    ...(runs.length > 1 ? runs.map((run, n) => {
-      const settings = record(run.settings);
-      const said = [
-        word(settings.mode),
-        word(settings.navigation_mode),
-        zoneShown(run, plans, true),
-        record(run.map).nogo_enabled === true && 'minding no-go lines',
-      ].filter(Boolean);
-      return [`Run ${n + 1}`, said.length > 0 ? said.join(' · ') : none()];
-    }) : []),
-    ['Enabled', draft === null ? flag(event.enabled)
-      : yesNo('Enabled', 'plan-enabled', draft.enabled, (on) => { draft.enabled = on; })],
-  ]);
+      : setting(runs, 'navigation_mode')),
+    set ? [...laterLines, addLine, line('No-go lines', nogoField)]
+      // Each zone with its mode under it, and the no-go lines, which its runs mind or not as one.
+      : several ? [
+        ...runs.flatMap((run, n) => [line(`Zone ${n + 1}`, zoneShown(run, plans, true)), line('Mode', setting([run], 'mode'))]),
+        line('No-go lines', flag(record(runs[0].map).nogo_enabled)),
+      ] : [
+        ownZones.length > 0 && line('Zone', zoneShown(runs[0], plans, true)),
+        own !== null && line('No-go lines', flag(record(runs[0].map).nogo_enabled)),
+        // The columns of an event of more runs than one have what its runs are set to between them.
+        ...(runs.length > 1 ? runs.map((run, n) => {
+          const settings = record(run.settings);
+          const said = [
+            word(settings.mode),
+            word(settings.navigation_mode),
+            zoneShown(run, plans, true),
+            record(run.map).nogo_enabled === true && 'minding no-go lines',
+          ].filter(Boolean);
+          return line(`Run ${n + 1}`, said.length > 0 ? said.join(' · ') : none());
+        }) : []),
+      ],
+    line('Enabled', draft === null ? flag(event.enabled)
+      : yesNo('Enabled', 'plan-enabled', draft.enabled, (on) => { draft.enabled = on; })));
   if (draft === null) return h('div', { class: 'slot-form' }, h('div', { class: 'slot-lines' }, lines), picture);
   const waiting = plan.waiting !== null;
   const button = h('button', {
@@ -3158,7 +3265,7 @@ function scheduleForm(mine, robot, plans, event, draft = null, back = null) {
     title: !robot.session ? 'Save: the robot is not connected' : waiting && 'Save: waiting for the robot to answer',
     'data-focus': 'plan-save',
   }, 'Save');
-  const kept = !single && `Its ${runs.length} runs stay as they are.`;
+  const kept = !formed && `Its ${runs.length} runs stay as they are.`;
   return h('form', {
     class: 'slot-form',
     onsubmit: (submit) => {
@@ -3918,8 +4025,13 @@ function panel(title, body, { hint, wide, tools } = {}) {
     body);
 }
 
+/** A line of `rows`: its `label`, and what it says. */
+function line(label, value) {
+  return h('div', null, h('dt', null, label), h('dd', null, value));
+}
+
 function rows(pairs) {
-  return h('dl', { class: 'kv' }, pairs.map(([label, value]) => h('div', null, h('dt', null, label), h('dd', null, value))));
+  return h('dl', { class: 'kv' }, pairs.map(([label, value]) => line(label, value)));
 }
 
 /**

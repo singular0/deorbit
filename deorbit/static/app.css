@@ -1767,15 +1767,18 @@ td.cell-clock {
   max-width: 100%;
 }
 
-/* The area of an event and the mode it is cleaned in, side by side. A long area gives way to the mode. */
+/* The area or zone of a run and the mode it is cleaned in, side by side, with the button that takes a later run out. A long area gives way to the mode. */
 .slot-fields {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
   gap: 8px;
 }
 
-.slot-fields > select:last-child {
+.slot-fields > select + select,
+.slot-fields > button {
   flex: none;
+}
 }
 
 /* The menu of the Start button gives each field the width it has. */
