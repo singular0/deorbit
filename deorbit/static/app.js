@@ -1664,7 +1664,7 @@ function repaint(mine) {
 const MAP_COLUMNS = [
   ['Name', 'name'],
   ['Status', 'kind'],
-  ['Area', 'amount', true],
+  ['Size', 'amount', true],
   ['Duration', 'amount', true],
 ];
 
@@ -1703,7 +1703,7 @@ function floorPanel(mine, robot, plan, row) {
   return panel(called ? ['Floor plan · ', called] : 'Floor plan', [
     h('div', { class: 'floor-plan' }, drawing(mine, row.id), trackPanel(mine, robot, row.id, plan)),
     h('div', { class: 'floor-facts' }, rows([
-      ['Area', areaOf(runs) ?? none()],
+      ['Size', areaOf(runs) ?? none()],
       ['Duration', took(timing) ?? none()],
     ])),
   ], { wide: true, tools: h('div', { class: 'panel-tools' }, renameButton(mine, row), demote) });
@@ -2777,6 +2777,12 @@ function floorText(uuid, plans, whole = false) {
   return (plan && mapText(plan.name, plan.start)) ?? (whole ? uuid : short(uuid));
 }
 
+/** The modes `runs` clean in, in brackets to stand after their area, or false where none is given. */
+function modeAfter(runs) {
+  const modes = [...new Set(runs.map((run) => word(record(run.settings).mode)).filter(Boolean))];
+  return modes.length > 0 && ` (${modes.join(', ')})`;
+}
+
 /**
  * The floor plan the runs of an event are on, with a warning sign before one
  * the robot is not known to have. It is shown as its block on the Maps tab
@@ -2794,14 +2800,19 @@ function floorShown(runs, plans, whole = false) {
   const plan = uuid && plans.find((known) => known.rank_uuid === uuid);
   const lost = strays(runs.map(floorOf), plans);
   const several = runs.length > 1 && !zoned(runs);
-  const zones = whole || several ? [] : runs.map((run) => zoneShown(run, plans)).filter(Boolean);
+  // The row says after each zone the mode it is cleaned in, or where it names no zone the modes of its runs after all.
+  const zones = whole || several ? [] : runs.flatMap((run) => {
+    const zone = zoneShown(run, plans);
+    return zone ? [[zone, modeAfter([run])]] : [];
+  });
   return [
     lost.length > 0 && sign(strayed(lost)),
     place === null ? none() : uuid === null ? none('Unnamed') : plan && mapText(plan.name, plan.start) !== null
       ? mapShown(plan.name, plan.start)
       : whole ? uuid : h('span', { title: uuid }, short(uuid)),
     !whole && several && ` · ${runs.length} runs`,
-    ...zones.flatMap((zone, n) => [n === 0 ? ' · ' : ', ', zone]),
+    ...zones.flatMap((zone, n) => [n === 0 ? ' · ' : ', ', ...zone]),
+    !whole && zones.length === 0 && modeAfter(runs),
   ];
 }
 
@@ -2917,7 +2928,7 @@ function save(mine) {
   }
   const zones = [zone, ...more.map((later) => later.zone)];
   if (new Set(zones).size < zones.length) {
-    report(mine, 'schedule', { tone: 'bad', text: `${label}: choose each zone once` });
+    report(mine, 'schedule', { tone: 'bad', text: `${label}: choose each area once` });
     return;
   }
   // The form has the settings, the floor plan and the zone of an event's only run, or of each run of an event of zones of
@@ -3143,27 +3154,27 @@ function scheduleForm(mine, robot, plans, event, draft = null, back = null) {
   const listed = set ? floors.find((each) => each.uuid === draft.floor)?.zones ?? [] : [];
   // A run after the first: its zone and its mode side by side, as the first run has them, and a button that takes the run out.
   const later = (each, n) => [
-    line(`Zone ${n + 2}`, h('div', { class: 'slot-fields' },
+    line(`Area ${n + 2}`, h('div', { class: 'slot-fields' },
       h('select', {
-        'aria-label': `Zone ${n + 2}`,
+        'aria-label': `Area ${n + 2}`,
         'data-focus': `plan-zone-${n}`,
         onchange: ({ target }) => {
           each.zone = listed[Number(target.value)].track;
           depict();
         },
       }, listed.map((known, k) => h('option', { value: String(k), selected: known.track === each.zone }, known.label))),
-      modeField(`plan-zone-${n}-mode`, each.mode, (mode) => { each.mode = mode; }, `Mode of zone ${n + 2}`),
+      modeField(`plan-zone-${n}-mode`, each.mode, (mode) => { each.mode = mode; }, `Mode of area ${n + 2}`),
       h('button', {
         class: 'button tool',
         type: 'button',
-        'aria-label': `Remove zone ${n + 2}`,
-        title: 'Remove zone',
+        'aria-label': `Remove area ${n + 2}`,
+        title: 'Remove area',
         'data-focus': `plan-zone-${n}-drop`,
         onclick: () => {
           getSelection().removeAllRanges();
           draft.more.splice(n, 1);
           drawRobot(mine);
-          // To the zone that took its place, or else to Add zone.
+          // To the area that took its place, or else to Add area.
           app.querySelector(`[data-focus="plan-zone-${n < draft.more.length ? n : 'add'}"]`)?.focus();
         },
       }, icon('cross')))),
@@ -3176,8 +3187,9 @@ function scheduleForm(mine, robot, plans, event, draft = null, back = null) {
   };
   // A run on the first of those, in the mode of the run before it.
   const addButton = h('button', {
-    class: 'button',
+    class: 'button tool',
     type: 'button',
+    'aria-label': 'Add area',
     'data-focus': 'plan-zone-add',
     onclick: () => {
       const [next] = left();
@@ -3187,15 +3199,21 @@ function scheduleForm(mine, robot, plans, event, draft = null, back = null) {
       drawRobot(mine);
       app.querySelector(`[data-focus="plan-zone-${draft.more.length - 1}"]`)?.focus();
     },
-  }, icon('plus'), 'Add zone');
-  const addLine = line('', addButton);
-  // Add zone is there while the field of the floor plan chooses a zone, and can be pressed while there is one left.
+  }, icon('plus'));
+  // Add area is there while the field of the floor plan chooses a zone, and can be pressed while there is one left.
   const addable = () => {
-    addLine.hidden = draft.zone === '';
+    addButton.hidden = draft.zone === '';
     addButton.disabled = left().length === 0;
-    addButton.title = addButton.disabled ? 'Add zone: no other zone of this floor plan is listed' : '';
+    addButton.title = addButton.disabled ? 'Add area: no other area of this floor plan is listed' : 'Add area';
   };
-  if (set) addable();
+  // The area of the first run and its mode. Add area stands at the end of the last run's line, after the button that takes a later run out.
+  const firstFields = set && h('div', { class: 'slot-fields' },
+    placeField('plan-floor', floors, draft.floor, draft.zone, (floor, zone) => choose(floor, zone)),
+    modeField('plan-mode', draft.mode, (mode) => { draft.mode = mode; }));
+  if (set) {
+    (draft.more.length > 0 ? laterLines.at(-1).querySelector('.slot-fields') : firstFields).append(addButton);
+    addable();
+  }
   // On the floor plan the run is on, its no-go lines are as the robot gave them, and on another they are minded where
   // the server had the robot keep some. Another zone of the floor plan that is chosen leaves them as they are.
   const choose = (floor, zone) => {
@@ -3204,6 +3222,7 @@ function scheduleForm(mine, robot, plans, event, draft = null, back = null) {
     if (draft.more.length > 0 && (floor !== draft.floor || zone === '')) {
       draft.more = [];
       for (const each of laterLines) each.remove();
+      firstFields.append(addButton);
     }
     draft.floor = floor;
     draft.zone = zone;
@@ -3212,6 +3231,10 @@ function scheduleForm(mine, robot, plans, event, draft = null, back = null) {
     addable();
     depict();
   };
+  // After all the areas of the event, and before its no-go lines.
+  const navigationLine = line('Navigation', set
+    ? oneOf('Navigation', 'plan-navigation', NAVIGATION_MODES, draft.navigation, (value) => { draft.navigation = value; })
+    : setting(runs, 'navigation_mode'));
   const lines = h('dl', { class: 'kv' },
     line('Time', draft === null ? plain(event.time) : h('input', {
       type: 'time',
@@ -3225,21 +3248,22 @@ function scheduleForm(mine, robot, plans, event, draft = null, back = null) {
       DAYS.map(([name, label]) => pick(label, `plan-${name}`, draft.days.includes(name), (on) => {
         draft.days = on ? [...draft.days, name] : draft.days.filter((day) => day !== name);
       })))),
-    line('Area', set
-      ? h('div', { class: 'slot-fields' }, placeField('plan-floor', floors, draft.floor, draft.zone, choose), modeField('plan-mode', draft.mode, (mode) => { draft.mode = mode; }))
-      : floorShown(runs, plans, true)),
-    // While the runs have fields, the mode of each is beside its area or zone, and runs of zones have theirs under each zone.
-    !set && !several && line('Mode', setting(runs, 'mode')),
-    line('Navigation', set
-      ? oneOf('Navigation', 'plan-navigation', NAVIGATION_MODES, draft.navigation, (value) => { draft.navigation = value; })
-      : setting(runs, 'navigation_mode')),
-    set ? [...laterLines, addLine, line('No-go lines', nogoField)]
-      // Each zone with its mode under it, and the no-go lines, which its runs mind or not as one.
+    // Each area has its mode on its line, as the fields do: in brackets after it where there are none. Runs that are no
+    // areas of one event have their modes on a line of their own.
+    line('Area', set ? firstFields : [
+      ...[floorShown(runs, plans, true)].flat(),
+      ...(ownZones.length > 0 ? [' · ', zoneShown(runs[0], plans, true)] : []),
+      formed && modeAfter(runs.slice(0, 1)),
+    ]),
+    !set && !formed && line('Mode', setting(runs, 'mode')),
+    set ? [...laterLines, navigationLine, line('No-go lines', nogoField)]
+      // Each later area with its mode after it, and the no-go lines, which the runs mind or not as one.
       : several ? [
-        ...runs.flatMap((run, n) => [line(`Zone ${n + 1}`, zoneShown(run, plans, true)), line('Mode', setting([run], 'mode'))]),
+        ...runs.slice(1).map((run, n) => line(`Area ${n + 2}`, [zoneShown(run, plans, true), modeAfter([run])])),
+        navigationLine,
         line('No-go lines', flag(record(runs[0].map).nogo_enabled)),
       ] : [
-        ownZones.length > 0 && line('Zone', zoneShown(runs[0], plans, true)),
+        runs.length <= 1 && navigationLine,
         own !== null && line('No-go lines', flag(record(runs[0].map).nogo_enabled)),
         // The columns of an event of more runs than one have what its runs are set to between them.
         ...(runs.length > 1 ? runs.map((run, n) => {
@@ -3252,6 +3276,7 @@ function scheduleForm(mine, robot, plans, event, draft = null, back = null) {
           ].filter(Boolean);
           return line(`Run ${n + 1}`, said.length > 0 ? said.join(' · ') : none());
         }) : []),
+        runs.length > 1 && navigationLine,
       ],
     line('Enabled', draft === null ? flag(event.enabled)
       : yesNo('Enabled', 'plan-enabled', draft.enabled, (on) => { draft.enabled = on; })));
@@ -3297,11 +3322,10 @@ function scheduleForm(mine, robot, plans, event, draft = null, back = null) {
 }
 
 // The columns of the schedule: when an event starts and on which days, what
-// its runs are set to, and the floor plan they are on.
+// its runs are set to, and the area they clean, with the mode after it.
 const SCHEDULE_COLUMNS = [
   ['Time', 'clock'],
   ['Days', 'days'],
-  ['Mode', 'setting', true],
   ['Navigation', 'setting', true],
   ['Area', 'floor', true],
 ];
@@ -3351,7 +3375,6 @@ function slot(mine, robot, event, n, plans) {
     cells: [
       plain(event.time),
       daysOf(event),
-      setting(runs, 'mode'),
       setting(runs, 'navigation_mode'),
       floorShown(runs, plans),
     ],
