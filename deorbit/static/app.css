@@ -516,7 +516,6 @@ h1 {
   z-index: 2;
   display: grid;
   gap: 10px;
-  /* Wide enough for the four modes side by side. */
   width: 344px;
   padding: 16px;
   border: 1px solid var(--line-strong);
@@ -1743,6 +1742,7 @@ td.cell-clock {
 
 .slot-form dd > input:not(.switch),
 .slot-form dd > select,
+.slot-fields > select,
 .setting-form dd > select,
 .start-field > select,
 .popover-form > input,
@@ -1761,9 +1761,21 @@ td.cell-clock {
 
 /* A floor plan is a longer line than a narrow screen is wide, and a language may be. */
 .slot-form dd > select,
+.slot-fields > select,
 .setting-form dd > select {
   min-width: 0;
   max-width: 100%;
+}
+
+/* The area of an event and the mode it is cleaned in, side by side. A long area gives way to the mode. */
+.slot-fields {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.slot-fields > select:last-child {
+  flex: none;
 }
 
 /* The menu of the Start button gives each field the width it has. */
@@ -1774,6 +1786,7 @@ td.cell-clock {
 
 /* A choice that a run on no floor plan does not have, a floor plan to start on off the base, or a setting while the robot is asked. */
 .slot-form dd > select:disabled,
+.slot-fields > select:disabled,
 .setting-form dd > select:disabled,
 .start-field > select:disabled {
   color: var(--faint);

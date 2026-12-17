@@ -3019,7 +3019,7 @@ function placeField(focus, floors, floor, zone, choose) {
   ]);
   const chosen = places.find(([uuid, track]) => uuid === floor && track === zone);
   return h('select', {
-    'aria-label': 'Floor plan',
+    'aria-label': 'Area',
     title: chosen?.[2],
     'data-focus': focus,
     onchange: ({ target }) => {
@@ -3028,6 +3028,15 @@ function placeField(focus, floors, floor, zone, choose) {
       choose(uuid, track);
     },
   }, h('option', { value: '0', selected: floor === '' }, 'None'), choices);
+}
+
+/** The field that chooses the mode a run cleans in, as a list to stand beside the one of its area. `set` is told of a choice. */
+function modeField(focus, chosen, set) {
+  return h('select', {
+    'aria-label': 'Mode',
+    'data-focus': focus,
+    onchange: ({ target }) => set(target.value),
+  }, MODES.map((mode) => h('option', { value: mode, selected: mode === chosen }, mode)));
 }
 
 /**
@@ -3097,7 +3106,6 @@ function scheduleForm(mine, robot, plans, event, draft = null, back = null) {
     depict();
   };
   // A line names its field to the eye, and this to a screen reader.
-  const choice = (name, label, values) => oneOf(label, `plan-${name}`, values, draft[name], (value) => { draft[name] = value; });
   const pick = (label, focus, on, flip) => h('label', { class: 'pick' },
     h('input', { type: 'checkbox', checked: on, 'data-focus': focus, onchange: ({ target }) => flip(target.checked) }),
     h('span', null, label));
@@ -3114,9 +3122,14 @@ function scheduleForm(mine, robot, plans, event, draft = null, back = null) {
       DAYS.map(([name, label]) => pick(label, `plan-${name}`, draft.days.includes(name), (on) => {
         draft.days = on ? [...draft.days, name] : draft.days.filter((day) => day !== name);
       })))],
-    ['Mode', set ? choice('mode', 'Mode', MODES) : setting(runs, 'mode')],
-    ['Navigation', set ? choice('navigation', 'Navigation', NAVIGATION_MODES) : setting(runs, 'navigation_mode')],
-    ['Floor plan', set ? placeField('plan-floor', floors, draft.floor, draft.zone, choose) : floorShown(runs, plans, true)],
+    ['Area', set
+      ? h('div', { class: 'slot-fields' }, placeField('plan-floor', floors, draft.floor, draft.zone, choose), modeField('plan-mode', draft.mode, (mode) => { draft.mode = mode; }))
+      : floorShown(runs, plans, true)],
+    // While the event's only run has fields, its mode is beside its area.
+    ...(set ? [] : [['Mode', setting(runs, 'mode')]]),
+    ['Navigation', set
+      ? oneOf('Navigation', 'plan-navigation', NAVIGATION_MODES, draft.navigation, (value) => { draft.navigation = value; })
+      : setting(runs, 'navigation_mode')],
     ...(set ? [['No-go lines', nogoField]] : [
       ...(ownZone !== null ? [['Zone', zoneShown(runs[0], plans, true)]] : []),
       ...(own !== null ? [['No-go lines', flag(record(runs[0].map).nogo_enabled)]] : []),
@@ -3183,7 +3196,7 @@ const SCHEDULE_COLUMNS = [
   ['Days', 'days'],
   ['Mode', 'setting', true],
   ['Navigation', 'setting', true],
-  ['Floor plan', 'floor', true],
+  ['Area', 'floor', true],
 ];
 
 /**
@@ -3667,7 +3680,7 @@ function startToggle(mine, why, wait) {
       // A selection would hold the page as it is, and the press has to show.
       getSelection().removeAllRanges();
       drawRobot(mine);
-      app.querySelector(`[data-focus="start-mode-${start.mode}"]`)?.focus();
+      app.querySelector('[data-focus="start-mode"]')?.focus();
     },
   }, icon('down'));
 }
@@ -3690,7 +3703,6 @@ function startMenu(mine, plans, why, hold, away) {
   // A group of buttons is no one control that a label could hold, so its field is a block it names.
   const field = (label, control) => h(control.matches('input, select') ? 'label' : 'div', { class: 'start-field' },
     h('span', null, label), control);
-  const choice = (name, label, values) => oneOf(label, `start-${name}`, values, start[name], (value) => { start[name] = value; });
   const nogoField = yesNo('No-go lines', 'start-nogo', start.nogo, (on) => { start.nogo = on; });
   const nogoLine = field('No-go lines', nogoField);
   nogoLine.hidden = start.floor === '';
@@ -3705,7 +3717,7 @@ function startMenu(mine, plans, why, hold, away) {
   });
   if (away !== null) {
     placeChoice.disabled = true;
-    placeChoice.title = `Floor plan: ${away}`;
+    placeChoice.title = `Area: ${away}`;
   }
   // Held back, not disabled, as the other commands are.
   const held = why === null && hold !== null;
@@ -3734,9 +3746,8 @@ function startMenu(mine, plans, why, hold, away) {
       app.querySelector('[data-focus="can_start"]')?.focus();
     },
   },
-  field('Mode', choice('mode', 'Mode', MODES)),
-  field('Navigation', choice('navigation', 'Navigation', NAVIGATION_MODES)),
-  field('Floor plan', placeChoice),
+  field('Area', h('div', { class: 'slot-fields' }, placeChoice, modeField('start-mode', start.mode, (mode) => { start.mode = mode; }))),
+  field('Navigation', oneOf('Navigation', 'start-navigation', NAVIGATION_MODES, start.navigation, (value) => { start.navigation = value; })),
   nogoLine,
   plans.length === 0 && h('p', { class: 'hint' }, 'No floor plans yet: a map is made one on the Maps tab.'),
   h('div', { class: 'slot-tools' }, button));
