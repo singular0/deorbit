@@ -2904,7 +2904,7 @@ function placed(floor, zone, nogo) {
 }
 
 /**
- * Open the form on `event`, or on a new one when there is none, and put the
+ * Open the form on `event`, or on a new one when there is none, which puts the
  * keyboard in it. The form of an event is what its row opens on, so that row
  * is opened, and is still open when the form is done with.
  */
@@ -2913,7 +2913,7 @@ function edit(mine, event) {
   if (event) mine.openSlots.add(event.id);
   plan.form = draftOf(event);
   drawRobot(mine);
-  app.querySelector('[data-focus="plan-time"]')?.focus();
+  if (!event) app.querySelector('[data-focus="plan-time"]')?.focus();
 }
 
 /** Ask for the event in the form to be added, or to be put in place of the one the form was opened on. */
@@ -3780,7 +3780,7 @@ function shutStart(mine, back = true) {
 
 /**
  * The other half of the Start button, which opens and shuts the menu that sets
- * what a start from it is to clean, and puts the keyboard in that menu. It is
+ * what a start from it is to clean, leaving the keyboard on itself. It is
  * disabled and held back as Start is, `why` and `wait` being why: `show` shuts
  * the menu once Start is disabled, and a hold begins only with a press of a
  * command, which shuts it too, so the menu is never open while this cannot be
@@ -3810,7 +3810,8 @@ function startToggle(mine, why, wait) {
       // A selection would hold the page as it is, and the press has to show.
       getSelection().removeAllRanges();
       drawRobot(mine);
-      app.querySelector('[data-focus="start-mode"]')?.focus();
+      // Not into the menu (user), but on this button, which a browser may not have focused at the press: Escape is heard from here.
+      app.querySelector('[data-focus="start-options"]')?.focus();
     },
   }, icon('down'));
 }
