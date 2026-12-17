@@ -1279,11 +1279,12 @@ function mapFacts(map, runs) {
     ['Paused for', typeof timing.pause === 'number' ? lasting(timing.pause) : plain(timing.pause)],
     ['Started by', plain(map.started_by)],
     ['Cleaning complete', flag(map.cleaning_complete)],
-    ['Mode', setting(runs, 'mode')],
+    // Each run has a mode of its own, so those of several are on their lines.
+    ...(runs.length > 1 ? [] : [['Mode', setting(runs, 'mode')]]),
     ['Navigation', setting(runs, 'navigation_mode')],
     // The row of a map of more runs than one has only how many they were and what they cleaned between them.
     ...(runs.length > 1 ? runs.map((run, n) => {
-      const said = [word(run.state), areaOf([run])].filter(Boolean);
+      const said = [word(run.state), areaOf([run]), word(record(run.settings).mode)].filter(Boolean);
       return [`Run ${n + 1}`, said.length > 0 ? said.join(' · ') : none()];
     }) : []),
   ]);
