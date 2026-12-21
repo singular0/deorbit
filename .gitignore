@@ -1,6 +1,7 @@
 __pycache__/
 *.egg-info/
 .venv/
+.DS_Store
 # development CA and server keys from `python -m deorbit.certs`
 certs/
 # the database the server keeps
