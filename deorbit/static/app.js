@@ -728,17 +728,14 @@ function message(title, text) {
 }
 
 function listPage(mine, robots) {
-  const online = robots.filter((robot) => robot.session).length;
-  const total = robots.length === 1 ? '1 robot' : `${robots.length} robots`;
   const empty = WEBUSB
     ? 'No robots yet. Bind one over USB, or wait for one to connect and send its first state or heartbeat.'
     : 'No robots yet. One is listed once it connects and sends its first state or heartbeat.';
-  const lead = robots.length === 0 ? empty : `${total} in the database, ${online} online`;
   return h('div', null,
     h('div', { class: 'heading heading-row' },
       h('div', null,
         h('h1', null, 'Robots'),
-        h('p', { class: 'lead' }, lead)),
+        robots.length === 0 && h('p', { class: 'lead' }, empty)),
       bindButton()),
     robots.length > 0 && h('div', { class: 'grid' }, robots.map(card)));
 }
@@ -4426,8 +4423,8 @@ function skeleton(robot) {
   return robot
     ? h('div', null, bone('banner'), h('div', { class: 'panels' }, bone('block'), bone('block')))
     : h('div', null,
-      h('div', { class: 'heading' }, bone('title'), bone('line')),
-      h('div', { class: 'grid' }, bone('tile'), bone('tile'), bone('tile')));
+      h('div', { class: 'heading' }, bone('title')),
+      h('div', { class: 'grid' }, bone('tile'), bone('tile')));
 }
 
 /** The robot the address names, or null for the list. */
