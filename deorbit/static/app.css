@@ -20,7 +20,24 @@
   --literal: #c3a2ff;
   --shadow: 0 18px 40px -24px #000000cc;
   --scrim: #05070b99;
+  /* Corners: a card; a box within or over one (a popover, a menu, a toast, a map, code, the tabs); a control; a chip. */
   --radius: 18px;
+  --radius-box: 14px;
+  --radius-control: 9px;
+  --radius-chip: 6px;
+  /* Heights: every button with words, field, choice and tab; an icon alone, and what is in the bar. */
+  --control: 34px;
+  --control-sm: 30px;
+  /* Type: a label (uppercase, a pill, a column's name); small (hints, notes, toasts, popovers); a control; the body;
+     a card's title; and three headings. */
+  --text-label: 12px;
+  --text-sm: 13px;
+  --text-control: 14px;
+  --text-body: 15px;
+  --text-title: 18px;
+  --text-h3: 22px;
+  --text-h2: 28px;
+  --text-h1: 32px;
   --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
@@ -59,7 +76,7 @@ body {
   min-height: 100vh;
   background: var(--bg);
   color: var(--text);
-  font: 15px/1.5 var(--sans);
+  font: var(--text-body)/1.5 var(--sans);
   -webkit-font-smoothing: antialiased;
   -webkit-text-size-adjust: 100%;
 }
@@ -139,10 +156,10 @@ a {
   align-items: center;
   gap: 10px;
   min-width: 0;
-  font-size: 16px;
+  font-size: var(--text-body);
   font-weight: 650;
   letter-spacing: -0.01em;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
 }
 
 /* On a screen too narrow for the bar, the name gives way to what is at the right of it. */
@@ -169,9 +186,9 @@ a {
 .all-robots {
   min-width: 0;
   padding: 4px 10px;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--muted);
-  font-size: 14px;
+  font-size: var(--text-control);
   font-weight: 550;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -193,7 +210,7 @@ a {
 
 /* The switch is a group of buttons as a choice in a form is, as high as the indicator beside it, of icons alone. */
 .theme .segment span {
-  height: 32px;
+  height: var(--control-sm);
   padding: 0 8px;
 }
 
@@ -215,12 +232,13 @@ a {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 12px 5px 10px;
+  height: var(--control-sm);
+  padding: 0 12px 0 10px;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--surface);
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--text-sm);
   font-weight: 550;
 }
 
@@ -269,7 +287,7 @@ a {
 
 h1 {
   margin: 0;
-  font-size: 32px;
+  font-size: var(--text-h1);
   font-weight: 680;
   line-height: 1.15;
   letter-spacing: -0.025em;
@@ -314,7 +332,7 @@ h1 {
   border-radius: 999px;
   background: color-mix(in srgb, var(--tone) 13%, transparent);
   color: var(--tone);
-  font-size: 12.5px;
+  font-size: var(--text-label);
   font-weight: 600;
   line-height: 1.5;
   overflow-wrap: anywhere;
@@ -370,7 +388,7 @@ h1 {
 
 /* What the robot is called: its name, or its serial. */
 .robot > strong {
-  font-size: 18px;
+  font-size: var(--text-title);
 }
 
 .facts {
@@ -378,7 +396,7 @@ h1 {
   flex-wrap: wrap;
   gap: 6px 16px;
   color: var(--muted);
-  font-size: 13.5px;
+  font-size: var(--text-sm);
 }
 
 .fact {
@@ -400,7 +418,7 @@ h1 {
   margin-top: auto;
   padding-top: 14px;
   border-top: 1px solid var(--line);
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 /* A state and an action of any length wrap here, beside the arrow. */
@@ -442,7 +460,7 @@ h1 {
   width: 68px;
   height: 68px;
   border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
-  border-radius: 20px;
+  border-radius: var(--radius);
   background: linear-gradient(140deg, color-mix(in srgb, var(--accent) 26%, transparent), color-mix(in srgb, var(--accent) 6%, transparent));
   color: var(--accent);
   font-size: 30px;
@@ -457,7 +475,7 @@ h1 {
 
 .hero-main h1 {
   min-width: 0;
-  font-size: 27px;
+  font-size: var(--text-h2);
 }
 
 /* What the robot is called, and the buttons that rename it and delete it. */
@@ -494,7 +512,7 @@ h1 {
 }
 
 .split > .caret {
-  padding: 7px 8px;
+  padding: 0 8px;
   border-left-width: 0;
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
@@ -519,7 +537,7 @@ h1 {
   width: 420px;
   padding: 16px;
   border: 1px solid var(--line-strong);
-  border-radius: 14px;
+  border-radius: var(--radius-box);
   background: var(--surface);
   box-shadow: 0 24px 56px -20px #00000099;
 }
@@ -530,7 +548,7 @@ h1 {
   align-items: center;
   gap: 12px;
   color: var(--muted);
-  font-size: 13.5px;
+  font-size: var(--text-sm);
 }
 
 .start-menu > .hint {
@@ -541,20 +559,36 @@ h1 {
   margin-top: 4px;
 }
 
-.command {
+/*
+  Buttons are of one size and shape, in four kinds: primary (`.command`), in the accent, for what is done to a robot
+  and for what ends a form; secondary (`.button`); quiet, an icon alone (`.button.tool`); and danger (`.button.danger`),
+  for an answer that cannot be undone. What sets the kinds apart is colour alone.
+*/
+.command,
+.button {
   display: inline-flex;
+  flex: none;
   align-items: center;
+  justify-content: center;
   gap: 7px;
-  padding: 7px 14px 7px 11px;
-  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
-  border-radius: 11px;
+  height: var(--control);
+  padding: 0 13px 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-control);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+}
+
+.command {
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
   background: color-mix(in srgb, var(--accent) 13%, transparent);
   color: var(--accent);
-  font: inherit;
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: border-color 0.16s ease, background 0.16s ease;
 }
 
 .command:hover:enabled:not([aria-disabled]) {
@@ -605,7 +639,7 @@ h1 {
 
 .bind-label {
   color: var(--muted);
-  font-size: 13.5px;
+  font-size: var(--text-sm);
 }
 
 /* The address, and Configure robot beside it, under it where there is no room. */
@@ -618,13 +652,13 @@ h1 {
 .bind-row > input {
   flex: 0 1 300px;
   min-width: 0;
-  height: 36px;
+  height: var(--control);
   padding: 0 12px;
   border: 1px solid var(--line-strong);
-  border-radius: 11px;
+  border-radius: var(--radius-control);
   background: var(--surface);
   color: var(--text);
-  font: 14px var(--mono);
+  font: var(--text-control) var(--mono);
 }
 
 .bind-row > input:disabled {
@@ -685,7 +719,7 @@ h1 {
   border-radius: 50%;
   background: var(--raised);
   color: var(--muted);
-  font-size: 13.5px;
+  font-size: var(--text-sm);
   font-weight: 650;
   font-variant-numeric: tabular-nums;
 }
@@ -736,7 +770,7 @@ h1 {
 
 .step-note {
   color: var(--muted);
-  font-size: 13.5px;
+  font-size: var(--text-sm);
   overflow-wrap: anywhere;
 }
 
@@ -752,7 +786,7 @@ h1 {
   margin: -4px -6px;
   padding: 4px 6px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background: transparent;
   color: inherit;
   font: inherit;
@@ -803,11 +837,11 @@ h1 {
 .toast {
   overflow: hidden;
   border: 1px solid var(--line-strong);
-  border-radius: 14px;
+  border-radius: var(--radius-box);
   background: var(--surface);
   color: var(--text);
   box-shadow: 0 24px 56px -20px #00000099;
-  font-size: 13.5px;
+  font-size: var(--text-sm);
   pointer-events: auto;
   animation: toast-in 0.26s cubic-bezier(0.2, 0.7, 0.2, 1);
 }
@@ -842,7 +876,7 @@ h1 {
   flex: none;
   margin-left: auto;
   color: var(--faint);
-  font-size: 12px;
+  font-size: var(--text-label);
 }
 
 /* No line around it until a pointer rests on it, as nothing else in the head has one. */
@@ -888,11 +922,11 @@ h1 {
   width: 320px;
   max-width: calc(100% - 32px);
   border: 1px solid var(--line-strong);
-  border-radius: 14px;
+  border-radius: var(--radius-box);
   background: var(--surface);
   color: var(--text);
   box-shadow: 0 24px 56px -20px #00000099;
-  font-size: 13.5px;
+  font-size: var(--text-sm);
   animation: pop-in 0.16s cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
@@ -928,10 +962,10 @@ h1 {
   margin: 0;
   padding: 9px 14px;
   border-bottom: 1px solid var(--line);
-  border-radius: 13px 13px 0 0;
+  border-radius: calc(var(--radius-box) - 1px) calc(var(--radius-box) - 1px) 0 0;
   background: var(--raised);
   color: var(--text);
-  font-size: 14px;
+  font-size: var(--text-control);
   font-weight: 650;
   letter-spacing: normal;
   text-transform: none;
@@ -1040,20 +1074,21 @@ h1 {
   margin-top: 16px;
   padding: 5px;
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: var(--radius-box);
   background: var(--surface);
   overflow-x: auto;
 }
 
 .tab {
   flex: none;
-  padding: 7px 16px;
+  height: var(--control);
+  padding: 0 16px;
   border: 1px solid transparent;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: transparent;
   color: var(--muted);
   font: inherit;
-  font-size: 14px;
+  font-size: var(--text-control);
   font-weight: 600;
   cursor: pointer;
   transition: color 0.16s ease, border-color 0.16s ease, background 0.16s ease;
@@ -1097,29 +1132,22 @@ h1 {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 30px;
+  min-height: var(--control);
   margin-bottom: 12px;
 }
 
+/* A panel's title, as a robot's card has its name: the strongest heading within a card. */
 h2 {
   margin: 0;
-  color: var(--muted);
-  font-size: 12.5px;
+  color: var(--text);
+  font-size: var(--text-title);
   font-weight: 650;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
+  letter-spacing: -0.01em;
 }
 
 .panel-head > h2 {
   min-width: 0;
   overflow-wrap: anywhere;
-}
-
-/* A name in a heading, such as what the map of a floor plan is called, as it was written. */
-.heading-name {
-  color: var(--text);
-  letter-spacing: 0.01em;
-  text-transform: none;
 }
 
 /* What can be done with what a panel holds, beside its heading. */
@@ -1131,7 +1159,7 @@ h2 {
 .hint {
   margin: -6px 0 16px;
   color: var(--faint);
-  font-size: 13.5px;
+  font-size: var(--text-sm);
 }
 
 .kv {
@@ -1172,7 +1200,7 @@ h2 {
 
 .kv .mono {
   font-family: var(--mono);
-  font-size: 13.5px;
+  font-size: var(--text-sm);
 }
 
 .kv .bad {
@@ -1210,9 +1238,9 @@ h2 {
   margin: 0;
   padding: 16px 18px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius-box);
   background: var(--raised);
-  font: 12.5px/1.7 var(--mono);
+  font: var(--text-sm)/1.6 var(--mono);
   white-space: pre;
   overflow: auto;
   tab-size: 2;
@@ -1223,21 +1251,6 @@ h2 {
 .code .number { color: var(--warn); }
 .code .word { color: var(--literal); }
 
-.button {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 5px 11px 5px 9px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 550;
-  cursor: pointer;
-  transition: color 0.16s ease, border-color 0.16s ease, background 0.16s ease;
-}
 
 .button:hover {
   border-color: var(--line-strong);
@@ -1276,7 +1289,7 @@ h2 {
 .table th {
   padding: 0 16px 10px 0;
   color: var(--faint);
-  font-size: 12px;
+  font-size: var(--text-label);
   font-weight: 650;
   letter-spacing: 0.06em;
   text-align: left;
@@ -1333,14 +1346,14 @@ h2 {
 
 /* When: the date and the time, on one line, with the day and the seconds for a pointer that rests on it. */
 td.cell-time {
-  font-size: 13.5px;
+  font-size: var(--text-control);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 /* What a map is called: its name, which wraps where it has to, or else when its run began, set as a time is. */
 td.cell-name > time {
-  font-size: 13.5px;
+  font-size: var(--text-control);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -1371,9 +1384,16 @@ td.cell-clock {
   gap: 6px;
 }
 
-/* A button with an icon alone on it. */
+/* A button with an icon alone on it: square, and smaller, but where it stands in a line of fields. */
 .button.tool {
-  padding: 6px;
+  width: var(--control-sm);
+  height: var(--control-sm);
+  padding: 0;
+}
+
+.slot-fields > .button.tool {
+  width: var(--control);
+  height: var(--control);
 }
 
 /* The one that turns an event of the schedule off, which is lit while the event is on. */
@@ -1401,7 +1421,7 @@ td.cell-clock {
 .event-meta {
   margin: 0 0 10px;
   color: var(--faint);
-  font: 12.5px/1.6 var(--mono);
+  font: var(--text-label)/1.6 var(--mono);
   overflow-wrap: anywhere;
 }
 
@@ -1416,7 +1436,7 @@ td.cell-clock {
 }
 
 .more .button {
-  padding: 7px 16px;
+  padding: 0 16px;
 }
 
 .more .hint {
@@ -1443,7 +1463,7 @@ td.cell-clock {
   aspect-ratio: 4 / 3;
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius-box);
   user-select: none;
 }
 
@@ -1516,7 +1536,7 @@ td.cell-clock {
   padding: 0;
   list-style: none;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .map-legend li {
@@ -1545,7 +1565,7 @@ td.cell-clock {
 .map-failed {
   margin: 0 0 10px;
   color: var(--bad);
-  font-size: 13.5px;
+  font-size: var(--text-sm);
   overflow-wrap: anywhere;
 }
 
@@ -1600,14 +1620,14 @@ td.cell-clock {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 30px;
+  min-height: var(--control);
   margin: 14px 0 6px;
 }
 
 .tracks h3 {
   margin: 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-label);
   font-weight: 650;
   letter-spacing: 0.09em;
   text-transform: uppercase;
@@ -1624,10 +1644,10 @@ td.cell-clock {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 30px;
+  min-height: var(--control);
   margin: 0;
   padding: 4px 0;
-  font-size: 14px;
+  font-size: var(--text-control);
 }
 
 .track-list > .track + .track {
@@ -1647,7 +1667,7 @@ td.cell-clock {
 
 .track-none {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--text-control);
 }
 
 /* ---- The schedule of one robot ---- */
@@ -1656,7 +1676,7 @@ td.cell-clock {
 .plan-note {
   margin: 0 0 12px;
   color: var(--tone, inherit);
-  font-size: 13.5px;
+  font-size: var(--text-sm);
 }
 
 .plan-note:last-child {
@@ -1674,9 +1694,9 @@ td.cell-clock {
 .day {
   padding: 2px 8px;
   border: 1px solid var(--line);
-  border-radius: 7px;
+  border-radius: var(--radius-chip);
   background: var(--raised);
-  font-size: 12.5px;
+  font-size: var(--text-label);
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -1748,14 +1768,14 @@ td.cell-clock {
 .popover-form > input,
 .popover-field > input,
 .popover-field > select {
-  height: 34px;
+  height: var(--control);
   padding: 0 10px;
   border: 1px solid var(--line-strong);
-  border-radius: 9px;
+  border-radius: var(--radius-control);
   background: var(--surface);
   color: var(--text);
   font: inherit;
-  font-size: 14px;
+  font-size: var(--text-control);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1792,8 +1812,7 @@ td.cell-clock {
   align-items: center;
   gap: 8px;
   color: var(--muted);
-  font-size: 13.5px;
-}
+  font-size: var(--text-sm);
 }
 
 /* The menu of the Start button gives each field the width it has. */
@@ -1835,13 +1854,13 @@ td.cell-clock {
 .pick span {
   display: inline-flex;
   align-items: center;
-  height: 34px;
+  height: var(--control);
   padding: 0 11px;
   border: 1px solid var(--line-strong);
-  border-radius: 9px;
+  border-radius: var(--radius-control);
   background: var(--surface);
   color: var(--muted);
-  font-size: 13.5px;
+  font-size: var(--text-control);
   font-weight: 600;
 }
 
@@ -1893,12 +1912,12 @@ td.cell-clock {
   flex: 1;
   align-items: center;
   justify-content: center;
-  height: 34px;
+  height: var(--control);
   padding: 0 10px;
   border: 1px solid var(--line-strong);
   background: var(--surface);
   color: var(--muted);
-  font-size: 13.5px;
+  font-size: var(--text-control);
   font-weight: 600;
   white-space: nowrap;
   transition: background 0.16s ease, color 0.16s ease;
@@ -1910,11 +1929,11 @@ td.cell-clock {
 }
 
 .segment:first-child span {
-  border-radius: 9px 0 0 9px;
+  border-radius: var(--radius-control) 0 0 var(--radius-control);
 }
 
 .segment:last-child span {
-  border-radius: 0 9px 9px 0;
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
 }
 
 .segment input:hover:not(:checked) + span {
@@ -1995,7 +2014,7 @@ td.cell-clock {
 }
 
 .empty h1 {
-  font-size: 24px;
+  font-size: var(--text-h3);
 }
 
 .empty .lead {
@@ -2013,14 +2032,14 @@ td.cell-clock {
 .skeleton.title {
   width: 190px;
   height: 37px;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
 }
 
 .skeleton.line {
   width: 250px;
   height: 18px;
   margin-top: 12px;
-  border-radius: 7px;
+  border-radius: var(--radius-chip);
 }
 
 .skeleton.tile {
@@ -2036,9 +2055,9 @@ td.cell-clock {
 .skeleton.strip {
   width: 530px;
   max-width: 100%;
-  height: 49px;
+  height: 46px;
   margin-top: 16px;
-  border-radius: 14px;
+  border-radius: var(--radius-box);
 }
 
 .skeleton.block {
@@ -2084,7 +2103,7 @@ td.cell-clock {
   }
 
   h1 {
-    font-size: 27px;
+    font-size: var(--text-h2);
   }
 
   .grid {
@@ -2100,7 +2119,7 @@ td.cell-clock {
   }
 
   .hero-main h1 {
-    font-size: 21px;
+    font-size: var(--text-h3);
   }
 
   /* Too narrow to open over the page from beside the robot's picture: the menu of the Start button takes a line of its own under the commands, its names over its fields. */
@@ -2123,7 +2142,7 @@ td.cell-clock {
 
   .tab {
     flex: 1 0 auto;
-    padding: 7px 10px;
+    padding: 0 10px;
   }
 
   .skeleton.strip {
@@ -2186,7 +2205,7 @@ td.cell-clock {
     content: attr(data-label);
     margin-right: 6px;
     color: var(--faint);
-    font-size: 12px;
+    font-size: var(--text-label);
   }
 
   .map-detail,
