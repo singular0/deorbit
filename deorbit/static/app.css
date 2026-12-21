@@ -1304,6 +1304,21 @@ h2 {
   overflow-wrap: anywhere;
 }
 
+/* A run's line of a map with its state's pill: the label, the text and the pill centred on one another, the pill
+   set off from the text by more than a space, the two wrapping to the right where the line is narrow. A flex box
+   and not an inline one, which would sit on a line of text whose spacing below it depends on what it holds. */
+.kv > div:has(.run-line) {
+  align-items: center;
+}
+
+.run-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 10px;
+}
+
 .kv .mono {
   font-family: var(--mono);
   font-size: var(--text-sm);
@@ -1680,11 +1695,13 @@ td.cell-clock {
   min-width: 0;
 }
 
+/* Promote and Replace, under a map's facts: the line over them as far from the last fact as the lines between the
+   facts are, 10px, the list ending without padding. */
 .map-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 16px;
+  margin-top: 10px;
   padding-top: 16px;
   border-top: 1px solid var(--line);
 }

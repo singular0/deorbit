@@ -1281,14 +1281,16 @@ function eventLog(mine, { events, more, map_names: given }) {
 
 // ---- The maps of one robot ----
 
-// The tone of each state the spec gives a run. Any other is quiet.
-const RUN_TONES = new Map([
-  ['done', 'good'],
-  ['in_progress', 'accent'],
-  ['paused', 'accent'],
-  ['suspend_charging', 'accent'],
-  ['not_reachable', 'bad'],
-  ['error', 'bad'],
+// The tone and icon of each state the spec gives a run, those the robot's state
+// pill has where they mean the same: cleaning, paused, charging. Any other is
+// quiet with no icon, as is a map of several runs.
+const RUN_STATES = new Map([
+  ['done', ['good', 'check']],
+  ['in_progress', ['accent', 'sparkle']],
+  ['paused', ['warn', 'pause']],
+  ['suspend_charging', ['accent', 'bolt']],
+  ['not_reachable', ['bad', 'alert']],
+  ['error', ['bad', 'alert']],
 ]);
 
 /** A number of seconds as "1 min 6 s". */
@@ -1327,7 +1329,13 @@ function runStatus(runs) {
   // A map of one run, as the rule is, has the state of that run for its status.
   const state = runs.length === 1 ? word(runs[0].state) : null;
   const status = state ?? (runs.length > 1 ? `${runs.length} runs` : null);
-  return status === null ? none() : pill(RUN_TONES.get(state) ?? 'quiet', status, 'map');
+  return state !== null ? runPill(state) : status !== null ? pill('quiet', status) : none();
+}
+
+/** A run's state as a pill in its tone and with its icon, as given; quiet and with none for a state the spec does not give. */
+function runPill(state) {
+  const [tone, glyph] = RUN_STATES.get(state) ?? ['quiet', null];
+  return pill(tone, state, glyph);
 }
 
 /**
@@ -1358,13 +1366,16 @@ function mapFacts(map, runs) {
     ['Paused for', typeof timing.pause === 'number' ? lasting(timing.pause) : plain(timing.pause)],
     ['Started by', plain(map.started_by)],
     ['Cleaning complete', flag(map.cleaning_complete)],
-    // Each run has a mode of its own, so those of several are on their lines.
-    ...(runs.length > 1 ? [] : [['Mode', setting(runs, 'mode')]]),
-    ['Navigation', setting(runs, 'navigation_mode')],
+    // Each run has a mode and navigation of its own, so those of several are on their lines.
+    ...(runs.length > 1 ? [] : [['Mode', setting(runs, 'mode')], ['Navigation', setting(runs, 'navigation_mode')]]),
     // The row of a map of more runs than one has only how many they were and what they cleaned between them.
     ...(runs.length > 1 ? runs.map((run, n) => {
-      const said = [word(run.state), areaOf([run]), word(record(run.settings).mode)].filter(Boolean);
-      return [`Run ${n + 1}`, said.length > 0 ? said.join(' · ') : none()];
+      // The area, mode and navigation as text, and after them the state as the Status column has it.
+      const state = word(run.state);
+      const settings = record(run.settings);
+      const said = [areaOf([run]), word(settings.mode), word(settings.navigation_mode)].filter(Boolean).join(' · ');
+      if (state === null) return [`Run ${n + 1}`, said || none()];
+      return [`Run ${n + 1}`, h('span', { class: 'run-line' }, said || null, runPill(state))];
     }) : []),
   ]);
 }
