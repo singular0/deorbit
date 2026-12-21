@@ -342,6 +342,34 @@ h1 {
   animation: pulse 2.4s ease-out infinite;
 }
 
+/* A pill that opens a popover, as the connection's does: a button in the look of a pill, lit a little under the
+   pointer, with an arrow at its end that turns while the popover is open. */
+.pill-button {
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.pill-button:hover {
+  border-color: color-mix(in srgb, var(--tone) 55%, transparent);
+  background: color-mix(in srgb, var(--tone) 20%, transparent);
+}
+
+.pill-caret {
+  display: inline-flex;
+  margin: 0 -3px 0 -1px;
+}
+
+.pill-caret .icon {
+  width: 1em;
+  height: 1em;
+  transition: transform 0.16s ease;
+}
+
+.pill-button[aria-expanded="true"] .pill-caret .icon {
+  transform: rotate(180deg);
+}
+
 /* The second part of a pill, behind a line from its top to its bottom. */
 .pill-part {
   align-self: stretch;
@@ -993,6 +1021,19 @@ h1 {
   min-width: 0;
 }
 
+/* What a popover that asks nothing says, as lines of a name and a value, the keyboard on the whole of it. */
+.popover-facts {
+  margin: -2px 0;
+}
+
+.popover-facts:focus {
+  outline: none;
+}
+
+.popover-facts .kv > div {
+  padding: 8px 0;
+}
+
 /* A field with its name over it, where a popover has more than one. */
 .popover-field {
   display: grid;
@@ -1130,6 +1171,61 @@ h1 {
 
 .panel.wide {
   grid-column: 1 / -1;
+}
+
+/* The steps of the last run, under when it started: a dot to each on a line down from the first, its name, and how
+   long after the first it came and its time of day. */
+.timeline {
+  margin: 10px 0 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--line);
+  list-style: none;
+}
+
+.timeline li {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 7px 0 7px 22px;
+}
+
+.timeline li::before {
+  content: "";
+  position: absolute;
+  top: calc(7px + 0.75em - 4px);
+  left: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* The line from each dot down to the next. */
+.timeline li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: calc(7px + 0.75em + 4px);
+  left: 5px;
+  width: 2px;
+  height: calc(100% - 8px);
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+.timeline-at {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.timeline-none {
+  margin: 10px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
 }
 
 .panel-head {
@@ -2121,6 +2217,7 @@ td.cell-clock {
   .panels {
     grid-template-columns: minmax(0, 1fr);
   }
+
 
   .hero {
     padding: 22px 22px 0;

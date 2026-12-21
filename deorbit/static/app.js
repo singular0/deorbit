@@ -90,10 +90,10 @@ function pill(tone, text, glyph, ...parts) {
   return h('span', { class: `pill ${tone}` }, glyph && icon(glyph), text, ...parts);
 }
 
-/** The second part of a pill, behind a line from its top to its bottom. */
+/** The second part of a pill, behind a line from its top to its bottom, with an icon where there is a `glyph`. */
 function pillPart(glyph, text) {
   // A space that is not laid out, for whatever reads the two parts as one text.
-  return [' ', h('span', { class: 'pill-part' }, icon(glyph), text)];
+  return [' ', h('span', { class: 'pill-part' }, glyph && icon(glyph), text)];
 }
 
 function none(text = '—') {
@@ -135,11 +135,6 @@ function chargeTone(robot) {
 
 function chargeText(robot) {
   return typeof robot.charge === 'number' ? `${robot.charge}%` : plain(robot.charge);
-}
-
-/** The estimate of a quick boost as the robot gave it, which is -1 when it has none. */
-function boostEstimate(robot) {
-  return robot.quickboost_estimate === -1 ? none() : plain(robot.quickboost_estimate);
 }
 
 /**
@@ -226,13 +221,6 @@ function moment(stamp) {
   return h('span', { class: 'moment' }, when(stamp), h('span', { class: 'faint' }, dated(stamp)));
 }
 
-/** When a robot reached a step of its run: it gives seconds since 1970 by its own clock, and -1 for a step not reached. */
-function step(value) {
-  if (value === -1) return none();
-  const date = new Date(typeof value === 'number' ? value * 1000 : NaN);
-  return Number.isNaN(date.getTime()) ? plain(value) : moment(date.toISOString());
-}
-
 function tick() {
   // The page's, and the toasts', which are no part of it.
   for (const node of document.querySelectorAll('time[data-at]')) node.textContent = ago(Number(node.dataset.at));
@@ -298,9 +286,77 @@ function called(tag, robot) {
   return h(tag, { class: robot.name == null ? 'serial' : 'name' }, nameOf(robot));
 }
 
-function presence(robot) {
-  return h('span', { class: `pill ${robot.session ? 'good' : 'quiet'}` },
-    h('span', { class: 'dot' }), robot.session ? 'Online' : 'Offline');
+/** When the server last heard from a robot, by its last heartbeat or state, in milliseconds, or null for never. */
+function lastSeen(robot) {
+  const times = [robot.heartbeat_at, robot.state_at].map((stamp) => Date.parse(stamp)).filter(Number.isFinite);
+  return times.length > 0 ? Math.max(...times) : null;
+}
+
+/**
+ * Whether the robot is connected, and when one that is not was last heard
+ * from, as "5 min ago", which `tick` keeps current. In the top block of its
+ * page it is a button that opens the connection's popover (`attributes`).
+ */
+function presence(robot, attributes = null) {
+  const seen = robot.session ? null : lastSeen(robot);
+  const parts = [
+    h('span', { class: 'dot' }),
+    robot.session ? 'Online' : 'Offline',
+    ...(seen === null ? [] : pillPart(null, when(new Date(seen).toISOString()))),
+  ];
+  const tone = robot.session ? 'good' : 'quiet';
+  if (attributes === null) return h('span', { class: `pill ${tone}` }, parts);
+  return h('button', { ...attributes, class: `pill pill-button ${tone}`, type: 'button' }, parts, h('span', { class: 'pill-caret' }, icon('down')));
+}
+
+/**
+ * A pill to each error the robot reports, and none where it reports none: a
+ * yellow Warning for a warning and a red Error for any other severity, as the
+ * events have them, behind it the error's code with the zone it names, the
+ * spec giving an error no text of its own. Errors that are not the list of
+ * objects the spec has them be are one red pill, with what was sent as its
+ * `title`.
+ */
+function errorPills(robot) {
+  const value = parsed(robot.errors);
+  if (isEmpty(value)) return [];
+  if (!Array.isArray(value) || !value.every((error) => error !== null && typeof error === 'object' && !Array.isArray(error))) {
+    const shown = pill('bad', 'Errors', 'alert');
+    shown.title = typeof value === 'string' ? value : JSON.stringify(value);
+    return [shown];
+  }
+  return value.map((error) => {
+    const code = word(error.code);
+    const zone = named('zone', error.zone_name);
+    const said = [code ?? 'no code', zone && ` · ${zone}`].filter(Boolean).join('');
+    return isWarning(error) ? pill('warn', 'Warning', 'alert', ...pillPart(null, said))
+      : pill('bad', 'Error', 'alert', ...pillPart(null, said));
+  });
+}
+
+// What a cleaning center's bag status is shown as where it is not `bag_ok`: a tone, an icon and a text.
+const BAGS = new Map([
+  ['bag_full', ['bad', 'alert', 'Bag full']],
+  ['no_bag', ['warn', 'alert', 'No bag']],
+  ['bag_half', ['quiet', null, 'Bag half full']],
+]);
+
+/**
+ * What a cleaning center says only where there is something to say: an
+ * error, a bag that is not as it should be, and that it is extracting. A
+ * robot sends these whatever its base is, and only a cleaning center has a
+ * bag to speak of (user).
+ */
+function basePills(robot) {
+  if (robot.base_type !== 'cleaning_center') return [];
+  const bag = robot.bag_status;
+  const [tone, glyph, text] = BAGS.get(bag) ?? ['warn', 'alert', null];
+  return [
+    word(robot.base_error) && pill('bad', 'Base error', 'alert', ...pillPart(null, String(robot.base_error))),
+    // The spec has the status null for an error it does not classify, which the base error then says.
+    bag != null && bag !== 'bag_ok' && (text ? pill(tone, text, glyph) : pill(tone, 'Bag', glyph, ...pillPart(null, String(bag)))),
+    isOn(robot.is_extracting) && pill('accent', 'Extracting', 'pulse'),
+  ];
 }
 
 // The tone and the icon of each state the spec lists, and the icon of each
@@ -458,9 +514,11 @@ let popped = null;
  * press or the keyboard outside it leaves it open, the Tab key past its ends
  * included; and `shut` is done when it shuts, however it does. It opens
  * `under` its button whatever the room there, where that is given, and where
- * it is `wide`, it is as wide as its buttons are in one line.
+ * it is `wide`, it is as wide as its buttons are in one line. `renew`, where
+ * given, is done each time the page is drawn, to draw what it says anew. A
+ * button with `aria-expanded` is told whether its popover is open.
  */
-function openPopover(mine, anchor, title, build, { stands = () => true, stays = false, shut = null, under = false, wide = false } = {}) {
+function openPopover(mine, anchor, title, build, { stands = () => true, stays = false, shut = null, under = false, wide = false, renew = null } = {}) {
   const again = popped !== null && popped.mine === mine && popped.anchor === anchor;
   closePopover(false);
   if (again) return;
@@ -475,7 +533,9 @@ function openPopover(mine, anchor, title, build, { stands = () => true, stays = 
       // to that button, as if the popover stood after it in the page. That shuts it, unless it stays.
       if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
       const stops = node.querySelectorAll('input, select, button');
-      if (document.activeElement !== (event.shiftKey ? stops[0] : stops[stops.length - 1])) return;
+      // One with no field or button has the keyboard on itself, which is both its ends.
+      const end = stops.length === 0 ? document.activeElement : event.shiftKey ? stops[0] : stops[stops.length - 1];
+      if (!node.contains(end) || document.activeElement !== end) return;
       if (event.shiftKey) event.preventDefault();
       if (stays) app.querySelector(`[data-focus="${CSS.escape(anchor)}"]`)?.focus();
       else closePopover();
@@ -484,7 +544,8 @@ function openPopover(mine, anchor, title, build, { stands = () => true, stays = 
   h('h2', { class: 'popover-head', id: 'popover-title' }, title),
   h('div', { class: 'popover-body' }, content));
   document.body.append(node);
-  popped = { node, mine, anchor, under: under || null, stands, stays, shut };
+  popped = { node, mine, anchor, under: under || null, stands, stays, shut, renew };
+  expanded(anchor, true);
   placePopover();
   if (popped?.node !== node) return;
   first.focus();
@@ -568,8 +629,15 @@ function closePopover(back = true) {
   const { node, anchor, shut } = popped;
   popped = null;
   node.remove();
+  expanded(anchor, false);
   shut?.();
   if (back) app.querySelector(`[data-focus="${CSS.escape(anchor)}"]`)?.focus();
+}
+
+/** Tell the button `anchor` names, where it says whether what it opens is open, whether its popover is. */
+function expanded(anchor, open) {
+  const button = app.querySelector(`[data-focus="${CSS.escape(anchor)}"]`);
+  if (button?.hasAttribute('aria-expanded')) button.setAttribute('aria-expanded', String(open));
 }
 
 /**
@@ -588,6 +656,7 @@ function placePopover() {
     closePopover(node.contains(document.activeElement));
     return;
   }
+  popped.renew?.();
   const held = button.getAttribute('aria-disabled') === 'true';
   for (const answer of node.querySelectorAll('[data-answer]')) {
     if (held) {
@@ -4082,6 +4151,8 @@ function nameLine(mine, robot) {
   const waiting = mine.naming.waiting;
   return h('div', { class: 'hero-name' },
     called('h1', robot),
+    // What is not needed at a glance, in a popover (user).
+    h('button', { ...opens(mine, 'robot-info', 'Robot', robotFacts), class: 'button', type: 'button' }, icon('info'), 'Info'),
     h('button', {
       class: 'button',
       type: 'button',
@@ -4110,9 +4181,11 @@ function hero(mine, robot) {
     h('div', { class: 'hero-main' },
       nameLine(mine, robot),
       h('div', { class: 'pills' },
-        presence(robot),
+        presence(robot, { ...opens(mine, 'presence', 'Connection', connection), title: 'Connection' }),
         statePill(robot),
+        errorPills(robot),
         isOn(robot.is_docked) && pill('quiet', 'Docked', 'dock'),
+        basePills(robot),
         batteryPill(robot)),
       commands(mine, robot)),
     tabList(mine));
@@ -4134,33 +4207,10 @@ function rows(pairs) {
   return h('dl', { class: 'kv' }, pairs.map(([label, value]) => line(label, value)));
 }
 
-/**
- * A line to each error the robot reports, and none where it reports none: a
- * pill, a yellow Warning for a warning and a red Error for any other severity,
- * as the events have them, and the error's code with the zone it names, the
- * spec giving an error no text of its own. Errors that are not the list of
- * objects the spec has them be are one line, as sent.
- */
-function errorLines(robot) {
-  const value = parsed(robot.errors);
-  if (isEmpty(value)) return [];
-  if (!Array.isArray(value) || !value.every((error) => error !== null && typeof error === 'object' && !Array.isArray(error))) {
-    return [['Errors', h('span', { class: 'mono bad' }, typeof value === 'string' ? value : JSON.stringify(value))]];
-  }
-  return value.map((error) => {
-    const code = word(error.code);
-    const zone = named('zone', error.zone_name);
-    return [
-      isWarning(error) ? pill('warn', 'Warning', 'alert') : pill('bad', 'Error', 'alert'),
-      [code === null ? none() : h('span', { class: 'mono' }, code), zone && ` · ${zone}`],
-    ];
-  });
-}
-
+/** What the server knows of a robot's connection: the one it has, and when it last heard from it. */
 function connection(robot) {
   const session = robot.session;
   return rows([
-    ['Status', presence(robot)],
     ...(session ? [
       ['Address', h('span', { class: 'mono' }, session.address)],
       ['Connected', moment(session.since)],
@@ -4170,15 +4220,93 @@ function connection(robot) {
   ]);
 }
 
-/** The autonomy states that have a field each, or a word for the robot having sent none. */
+/** The robot's own facts, which are not needed at a glance: who made it, its serial, its firmware and its base. */
+function robotFacts(robot) {
+  return rows([
+    ['Vendor', plain(vendorName(robot))],
+    // What the robot logs in as, and what it goes by until it is given a name; kept in lowercase, shown in capitals (user).
+    ['Board serial', h('span', { class: 'mono' }, robot.serial.toUpperCase())],
+    // Known from the login, so only while the robot is connected.
+    ['Firmware', robot.session ? plain(robot.session.firmware) : none('Not connected')],
+    ['Base type', plain(robot.base_type)],
+    // A robot sends these whatever its base is, and only a cleaning center has a bag to speak of (user).
+    ...(robot.base_type === 'cleaning_center' ? [
+      ['Bag status', plain(robot.bag_status)],
+      ['Base error', plain(robot.base_error)],
+      ['Extracting', flag(robot.is_extracting)],
+    ] : []),
+  ]);
+}
+
+/**
+ * A popover that asks nothing, by the button `anchor` names: `title`, and the
+ * lines `facts` makes of the robot. It is drawn anew with each answer of the
+ * server, so that it stays as current as the page, holds nothing the keyboard
+ * can go to but itself, and is as wide as its lines, so that none wraps.
+ */
+function factsPopover(mine, anchor, title, facts) {
+  const text = h('div', { id: 'popover-text', class: 'popover-facts', tabindex: '-1' });
+  const fill = () => {
+    if (mine.body) text.replaceChildren(facts(mine.body.robot));
+  };
+  openPopover(mine, anchor, title, () => {
+    fill();
+    return [text, text];
+  }, { renew: fill, wide: true });
+}
+
+/** What a button that opens a `factsPopover` has, besides its look and what it says. */
+function opens(mine, anchor, title, facts) {
+  return {
+    'aria-haspopup': 'dialog',
+    'aria-expanded': String(popped?.mine === mine && popped.anchor === anchor),
+    'data-focus': anchor,
+    onclick: () => factsPopover(mine, anchor, title, facts),
+  };
+}
+
+/** A time of day as "15:28:04" by the browser's clock, with the date before it where it is not the day of `since`. */
+function clock(at, since) {
+  const date = new Date(at);
+  const two = (number) => String(number).padStart(2, '0');
+  const time = `${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}`;
+  return new Date(since).toDateString() === date.toDateString() ? time : `${numeric(at).split(' ')[0]} ${time}`;
+}
+
+/**
+ * The last run as the robot gave its steps: when it started and whether on
+ * the base, then the steps it reached, in the order of their times, each at
+ * its time of day and how long after the first; those it did not reach are
+ * not shown (user). Or a word for the robot having sent none.
+ */
 function autonomy(robot) {
   const sent = parsed(robot.autonomy_states);
   if (sent == null) return none('Not reported');
   if (isEmpty(sent)) return none('Empty');
-  return rows([
-    ['Started on base', flag(robot.autonomy_started_on_base)],
-    ...AUTONOMY.map(([label, field]) => [label, step(robot[field])]),
-  ]);
+  const steps = AUTONOMY.map(([label, field]) => [label, robot[field]]);
+  // A step not reached is -1; one that is neither that nor a time is shown as sent, after the times.
+  const reached = steps.filter(([, value]) => value !== -1 && value != null);
+  const timed = reached.filter(([, value]) => Number.isFinite(value) && !Number.isNaN(new Date(value * 1000).getTime()))
+    .sort(([, one], [, other]) => one - other);
+  const odd = reached.filter((pair) => !timed.includes(pair));
+  const first = timed.length > 0 ? timed[0][1] * 1000 : null;
+  return [
+    rows([
+      ['Started', first === null ? none() : moment(new Date(first).toISOString())],
+      ['Started on base', flag(robot.autonomy_started_on_base)],
+    ]),
+    reached.length === 0 ? h('p', { class: 'timeline-none' }, none('No step reached'))
+      : h('ol', { class: 'timeline' },
+        timed.map(([label, value]) => {
+          const at = value * 1000;
+          return h('li', null,
+            h('span', null, label),
+            h('span', { class: 'timeline-at' },
+              at > first && h('span', { class: 'faint' }, `+${lasting(Math.round((at - first) / 1000))}`),
+              h('time', { datetime: new Date(at).toISOString(), title: fullTime(at) }, clock(at, first))));
+        }),
+        odd.map(([label, value]) => h('li', null, h('span', null, label), h('span', { class: 'timeline-at' }, plain(value))))),
+  ];
 }
 
 /** The whole state as the robot last sent it. */
@@ -4191,46 +4319,20 @@ function rawState(robot) {
 }
 
 /** What the robot's last state and its connection say, a panel to each subject. */
-function statusPanels(robot) {
-  return [
-    panel('Status', rows([
-      ['State', plain(robot.state)],
-      ['Action', plain(actionShown(robot))],
-      ...errorLines(robot),
-    ])),
-    panel('Connection', connection(robot)),
-    panel('Battery', rows([
-      ['Charge', chargeText(robot)],
-      ['Charging', flag(robot.is_charging)],
-      ['Quick boost', flag(robot.is_quickboost)],
-      ['Quick boost estimate', boostEstimate(robot)],
-    ])),
-    panel('Robot', rows([
-      ['Vendor', plain(vendorName(robot))],
-      // What the robot logs in as, and what it goes by until it is given a name; kept in lowercase, shown in capitals (user).
-      ['Board serial', h('span', { class: 'mono' }, robot.serial.toUpperCase())],
-      // Known from the login, so only while the robot is connected.
-      ['Firmware version', robot.session ? plain(robot.session.firmware) : none('Not connected')],
-    ])),
-    panel('Base', rows([
-      ['Docked', flag(robot.is_docked)],
-      ['Base type', plain(robot.base_type)],
-      // A robot sends these whatever its base is, and only a cleaning center has a bag to speak of.
-      ...(robot.base_type === 'cleaning_center' ? [
-        ['Bag status', plain(robot.bag_status)],
-        ['Base error', plain(robot.base_error)],
-        ['Extracting', flag(robot.is_extracting)],
-      ] : []),
-    ])),
-    panel('Last run', autonomy(robot)),
-  ];
+/**
+ * What the top block does not say: the last run. Its state, errors, charge,
+ * dock and connection are pills there, the connection with a popover, and the
+ * robot's own facts are in the popover of Info by its name.
+ */
+function activityPanels(robot) {
+  return [panel('Last run', autonomy(robot), { wide: true })];
 }
 
 // The tabs of a robot's page, in the order they stand in: the name the view
 // keeps each under, its label, and what builds its panels from the view and
 // the server's answer. Only the one that is shown is built.
 const TABS = [
-  ['status', 'Status', (mine, { robot }) => statusPanels(robot)],
+  ['activity', 'Activity', (mine, { robot }) => activityPanels(robot)],
   ['schedule', 'Schedule', (mine, body) => schedulePanel(mine, body)],
   ['maps', 'Maps', (mine, body) => mapPanels(mine, body)],
   ['settings', 'Settings', (mine, { robot }) => settingsPanel(mine, robot)],
@@ -4638,7 +4740,7 @@ document.addEventListener('keydown', (event) => {
   if (event.key !== 'Tab' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
   if (!app.contains(target) || target.dataset?.focus !== popped.anchor) return;
   event.preventDefault();
-  popped.node.querySelector('input, select, button')?.focus();
+  (popped.node.querySelector('input, select, button') ?? popped.node.querySelector('.popover-body [tabindex]'))?.focus();
 });
 // The button a popover is by moves when the page is laid out anew without being drawn anew, as when a row above it
 // is opened or a map above it is drawn, and when the window changes its size.
