@@ -3663,7 +3663,7 @@ function settingsPanel(mine, robot) {
   if (!SETTINGS.some((name) => Object.hasOwn(job.shown, name))) {
     return panel('Settings', h('p', { class: 'plan-note' }, none(!robot.session ? 'The robot is not connected.'
       : waiting ? 'Asking the robot…'
-      : 'Not read from the robot.')), { tools });
+      : 'Not read from the robot.')), { wide: true, tools });
   }
   const button = h('button', { class: 'command', type: 'submit', disabled: !robot.session, 'data-focus': 'setting-save' }, 'Save');
   // Told by a field as it changes, which draws nothing anew, as no field of a form does; held back, not disabled,
@@ -3706,7 +3706,7 @@ function settingsPanel(mine, robot) {
   h('div', { class: 'slot-tools' }, button));
   // Nothing is changed while the robot is asked, which would be lost when what it gives is read.
   for (const field of form.querySelectorAll('input, select')) field.disabled = waiting;
-  return panel('Settings', form, { tools });
+  return panel('Settings', form, { wide: true, tools });
 }
 
 // ---- One robot ----
@@ -4104,9 +4104,9 @@ function nameLine(mine, robot) {
     deleteButton(mine));
 }
 
+/** The top of a robot's page, whichever tab is shown: its name, pills and commands, and the tabs at its foot. */
 function hero(mine, robot) {
   return h('section', { class: 'card hero' },
-    h('div', { class: 'avatar' }, icon('robot')),
     h('div', { class: 'hero-main' },
       nameLine(mine, robot),
       h('div', { class: 'pills' },
@@ -4114,7 +4114,8 @@ function hero(mine, robot) {
         statePill(robot),
         isOn(robot.is_docked) && pill('quiet', 'Docked', 'dock'),
         batteryPill(robot)),
-      commands(mine, robot)));
+      commands(mine, robot)),
+    tabList(mine));
 }
 
 function panel(title, body, { hint, wide, tools } = {}) {
@@ -4285,12 +4286,11 @@ function tabList(mine) {
   }, label)));
 }
 
-/** A robot's page: what is said of the robot whichever tab is shown, then the tabs, then the panels of the one that is. */
+/** A robot's page: what is said of the robot whichever tab is shown, with the tabs, then the panels of the one that is. */
 function robotPage(mine, body) {
   const [, , build] = TABS.find(([name]) => name === mine.tab);
   return h('div', null,
     hero(mine, body.robot),
-    tabList(mine),
     // A stop for the Tab key, since the panels of some tabs hold nothing the keyboard can go to.
     h('div', {
       class: 'panels',
@@ -4307,7 +4307,7 @@ function robotPage(mine, body) {
 function skeleton(robot) {
   const bone = (kind) => h('div', { class: `skeleton ${kind}` });
   return robot
-    ? h('div', null, bone('banner'), bone('strip'), h('div', { class: 'panels' }, bone('block'), bone('block')))
+    ? h('div', null, bone('banner'), h('div', { class: 'panels' }, bone('block'), bone('block')))
     : h('div', null,
       h('div', { class: 'heading' }, bone('title'), bone('line')),
       h('div', { class: 'grid' }, bone('tile'), bone('tile'), bone('tile')));
