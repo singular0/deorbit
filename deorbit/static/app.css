@@ -393,7 +393,7 @@ h1 {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 14px;
   padding: 20px;
   overflow: hidden;
   transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
@@ -414,58 +414,33 @@ h1 {
   opacity: 0.8;
 }
 
-/* What the robot is called: its name, or its serial. */
-.robot > strong {
-  font-size: var(--text-title);
-}
-
-.facts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 16px;
-  color: var(--muted);
-  font-size: var(--text-sm);
-}
-
-.fact {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.fact.bad {
-  color: var(--bad);
-}
-
-/* The foot stays at the bottom of a card that a taller neighbour stretches. */
-.robot-foot {
+/* What the robot is called, its name or its serial, and at its right the arrow to its page. */
+.robot-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-top: auto;
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
-  font-size: var(--text-sm);
-}
-
-/* A state and an action of any length wrap here, beside the arrow. */
-.robot-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
   min-width: 0;
 }
 
-/* The arrow, not the icons in the pills beside it. */
-.robot-foot > .icon {
+.robot-head > strong {
+  min-width: 0;
+  font-size: var(--text-title);
+}
+
+.robot-head > .icon {
   color: var(--faint);
   transition: transform 0.16s ease, color 0.16s ease;
 }
 
-.robot:hover .robot-foot > .icon {
+.robot:hover .robot-head > .icon {
   color: var(--accent);
   transform: translateX(3px);
+}
+
+/* Its pills, as at the top of its page. */
+.robot > .pills {
+  margin-top: 0;
 }
 
 /* ---- One robot ---- */

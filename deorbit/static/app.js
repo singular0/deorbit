@@ -125,7 +125,6 @@ function isEmpty(value) {
   return value == null || value === '' || (typeof value === 'object' && Object.keys(value).length === 0);
 }
 
-const hasErrors = (robot) => !isEmpty(parsed(robot.errors));
 
 /** The tone a charge is shown in: green, yellow from 40% down and red from 15%, or none when the robot sent no number. */
 function chargeTone(robot) {
@@ -697,17 +696,28 @@ function elsewhere(target) {
 // ---- The list ----
 
 /** What else a card says of its robot, or nothing when there is nothing to say. */
-function facts(robot) {
-  return hasErrors(robot) && h('div', { class: 'facts' }, h('span', { class: 'fact bad' }, icon('alert'), 'Reports errors'));
+/**
+ * The pills of a robot, on its card and at the top of its page alike (user):
+ * presence, state, errors, dock, cleaning center and battery. On the page,
+ * presence is a button whose `attributes` open the connection's popover.
+ */
+function robotPills(robot, attributes = null) {
+  return [
+    presence(robot, attributes),
+    statePill(robot),
+    errorPills(robot),
+    isOn(robot.is_docked) && pill('quiet', 'Docked', 'dock'),
+    basePills(robot),
+    batteryPill(robot),
+  // One list, since a page's element takes lists only one deep.
+  ].flat();
 }
 
+/** A robot in the list: its name alone (user) with the arrow to its page, and under it its pills. */
 function card(robot) {
   return h('a', { class: `card robot${robot.session ? ' online' : ''}`, href: hrefOf(robot), 'data-focus': hrefOf(robot) },
-    called('strong', robot),
-    facts(robot),
-    h('div', { class: 'robot-foot' },
-      h('div', { class: 'robot-pills' }, presence(robot), statePill(robot), batteryPill(robot)),
-      icon('chevron')));
+    h('div', { class: 'robot-head' }, called('strong', robot), icon('chevron')),
+    h('div', { class: 'pills' }, robotPills(robot)));
 }
 
 function message(title, text) {
@@ -4184,13 +4194,7 @@ function hero(mine, robot) {
   return h('section', { class: 'card hero' },
     h('div', { class: 'hero-main' },
       nameLine(mine, robot),
-      h('div', { class: 'pills' },
-        presence(robot, { ...opens(mine, 'presence', 'Connection', connection), title: 'Connection' }),
-        statePill(robot),
-        errorPills(robot),
-        isOn(robot.is_docked) && pill('quiet', 'Docked', 'dock'),
-        basePills(robot),
-        batteryPill(robot)),
+      h('div', { class: 'pills' }, robotPills(robot, { ...opens(mine, 'presence', 'Connection', connection), title: 'Connection' })),
       commands(mine, robot)),
     tabList(mine));
 }
