@@ -4137,11 +4137,14 @@ async function forget(mine) {
  * what doing it means. It does nothing while the server has yet to answer.
  */
 function deleteButton(mine) {
+  const waiting = mine.deleting.waiting;
   return h('button', {
-    class: 'button',
+    class: 'button tool',
     type: 'button',
     // Held back, not disabled: a disabled button could not keep the keyboard's focus.
-    'aria-disabled': mine.deleting.waiting && 'true',
+    'aria-disabled': waiting && 'true',
+    'aria-label': 'Delete',
+    title: waiting ? 'Delete: waiting for the server to answer' : 'Delete',
     'data-focus': 'delete',
     onclick: () => {
       if (mine.deleting.waiting) return;
@@ -4153,40 +4156,45 @@ function deleteButton(mine) {
         answers: [['Delete it', () => forget(mine)]],
       });
     },
-  }, icon('trash'), 'Delete');
+  }, icon('trash'));
 }
 
 /**
- * What the robot is called, beside the button that asks in a popover what it
- * is to be called, and the one that asks whether to delete the robot. Neither
- * does anything while the server has yet to answer it.
+ * What the robot is called, and at the right end of its line, as icons alone
+ * (user), the button that shows its facts, the one that asks in a popover what
+ * it is to be called, and the one that asks whether to delete the robot.
+ * Neither of the last two does anything while the server has yet to answer it.
  */
 function nameLine(mine, robot) {
   const waiting = mine.naming.waiting;
   return h('div', { class: 'hero-name' },
     called('h1', robot),
-    // What is not needed at a glance, in a popover (user).
-    h('button', { ...opens(mine, 'robot-info', 'Robot', robotFacts), class: 'button', type: 'button' }, icon('info'), 'Info'),
-    h('button', {
-      class: 'button',
-      type: 'button',
-      // Held back, not disabled: a disabled button could not keep the keyboard's focus.
-      'aria-disabled': waiting && 'true',
-      title: waiting && 'Rename: waiting for the server to answer',
-      'data-focus': 'rename',
-      onclick: () => {
-        if (mine.naming.waiting) return;
-        // A selection would hold the page as it is, and the press has to show.
-        getSelection().removeAllRanges();
-        askName(mine, 'rename', 'Rename robot', {
-          name: robot.name,
-          placeholder: robot.serial,
-          text: 'Only this server knows the name. Left empty, the robot goes by its board serial.',
-          save: (draft) => rename(mine, draft),
-        });
-      },
-    }, icon('pencil'), 'Rename'),
-    deleteButton(mine));
+    h('div', { class: 'hero-tools' },
+      // What is not needed at a glance, in a popover (user).
+      h('button', {
+        ...opens(mine, 'robot-info', 'Robot', robotFacts), class: 'button tool', type: 'button', 'aria-label': 'Info', title: 'Info',
+      }, icon('info')),
+      h('button', {
+        class: 'button tool',
+        type: 'button',
+        // Held back, not disabled: a disabled button could not keep the keyboard's focus.
+        'aria-disabled': waiting && 'true',
+        'aria-label': 'Rename',
+        title: waiting ? 'Rename: waiting for the server to answer' : 'Rename',
+        'data-focus': 'rename',
+        onclick: () => {
+          if (mine.naming.waiting) return;
+          // A selection would hold the page as it is, and the press has to show.
+          getSelection().removeAllRanges();
+          askName(mine, 'rename', 'Rename robot', {
+            name: robot.name,
+            placeholder: robot.serial,
+            text: 'Only this server knows the name. Left empty, the robot goes by its board serial.',
+            save: (draft) => rename(mine, draft),
+          });
+        },
+      }, icon('pencil')),
+      deleteButton(mine)));
 }
 
 /** The top of a robot's page, whichever tab is shown: its name, pills and commands, and the tabs at its foot. */

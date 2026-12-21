@@ -478,12 +478,18 @@ h1 {
   font-size: var(--text-h2);
 }
 
-/* What the robot is called, and the buttons that rename it and delete it. */
+/* What the robot is called, and at the right end of its line the buttons that show its facts, rename it and delete it. */
 .hero-name {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 14px;
+}
+
+.hero-tools {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
 }
 
 .pills {
