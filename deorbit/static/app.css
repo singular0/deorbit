@@ -1251,10 +1251,28 @@ h2 {
   flex-wrap: wrap;
 }
 
-.panel-head > h2 {
+.panel-head > h2,
+.panel-title {
   flex: 1 1 12rem;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* A title with facts after it, on its line where there is room and under it where there is not. */
+.panel-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 18px;
+}
+
+.panel-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 14px;
+  margin: 0;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
 }
 
 /* What can be done with what a panel holds, beside its heading. */
@@ -1676,9 +1694,18 @@ td.cell-clock {
   overflow-wrap: anywhere;
 }
 
-/* What the robot said of the run. */
+/* What the robot said of the run, and under it what can be made of the map. */
 .map-facts {
   min-width: 0;
+}
+
+.map-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
 }
 
 /* A floor plan: the picture of its map, and its zones and no-go lines to the right of it, in the other half of the block. */
@@ -1696,30 +1723,6 @@ td.cell-clock {
 
 .tracks > .tracks-head:first-child {
   margin-top: 0;
-}
-
-/* What the run of a floor plan's map cleaned and how long it took, under the picture and the zones. */
-.floor-facts {
-  margin-top: 24px;
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
-}
-
-/* In two columns where there is room, so the two are one row. */
-@media (min-width: 761px) {
-  .floor-facts > .kv {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    column-gap: 32px;
-  }
-
-  .floor-facts > .kv > div:nth-child(2) {
-    border-top: 0;
-    padding-top: 0;
-  }
-
-  .floor-facts > .kv > div:nth-child(odd):nth-last-child(2) {
-    padding-bottom: 0;
-  }
 }
 
 .tracks-head {

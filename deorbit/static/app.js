@@ -1751,16 +1751,18 @@ function mapRow(row, mine, robot, plans) {
       areaOf(runs) ?? none(),
       took(record(map.timing)) ?? none(),
     ],
-    tools: mapTools(mine, robot, plans, row, map),
-    detail:() => [h('div', { class: 'map-detail' }, h('div', { class: 'map-facts' }, mapFacts(map, runs)), drawing(mine, row.id))],
+    tools: [renameButton(mine, row, true), dropMapButton(mine, row)],
+    detail: () => [h('div', { class: 'map-detail' },
+      h('div', { class: 'map-facts' }, mapFacts(map, runs), h('div', { class: 'map-actions' }, floorTools(mine, robot, plans, row, map))),
+      drawing(mine, row.id))],
   };
 }
 
 /**
  * A floor plan as a block of its own, open on all of it: headed with what its
- * map is called, the picture of that map, with its zones and no-go lines to
- * the right, which are drawn on the picture, and under both what its run
- * cleaned and how long it took. Rename and Demote stand beside its heading.
+ * map is called and what its run cleaned and how long it took, then the
+ * picture of that map, with its zones and no-go lines to the right, which are
+ * drawn on the picture. Rename and Demote stand beside its heading.
  */
 function floorPanel(mine, robot, plan, row) {
   const map = record(parsed(row.map_json));
@@ -1770,13 +1772,13 @@ function floorPanel(mine, robot, plan, row) {
   // A map called nothing, with neither a name nor a start that is a time, leaves the heading as it is.
   const called = mapText(row.name, timing.start) !== null
     && h('span', { class: 'heading-name' }, mapShown(row.name, timing.start));
-  return panel(called ? ['Floor plan · ', called] : 'Floor plan', [
-    h('div', { class: 'floor-plan' }, drawing(mine, row.id), trackPanel(mine, robot, row.id, plan)),
-    h('div', { class: 'floor-facts' }, rows([
-      ['Size', areaOf(runs) ?? none()],
-      ['Duration', took(timing) ?? none()],
-    ])),
-  ], { wide: true, tools: h('div', { class: 'panel-tools' }, renameButton(mine, row), demote) });
+  return panel(called ? ['Floor plan · ', called] : 'Floor plan',
+    h('div', { class: 'floor-plan' }, drawing(mine, row.id), trackPanel(mine, robot, row.id, plan)), {
+      wide: true,
+      // What its run cleaned and how long it took, by its title (user).
+      meta: [['Size', areaOf(runs) ?? none()], ['Duration', took(timing) ?? none()]],
+      tools: h('div', { class: 'panel-tools' }, renameButton(mine, row), demote),
+    });
 }
 
 /**
@@ -1991,7 +1993,11 @@ function askDemote(mine, plan, id) {
   popover(mine, `floor-${id}`, {
     title: 'Demote floor plan',
     text: `Demote floor plan ${floorText(plan.rank_uuid, [plan], true)}? The robot deletes it, with its zones and no-go lines.`,
-    answers: [['Demote it', () => askFloor(mine, 'Demote floor plan', { action: 'demote', rank_uuid: plan.rank_uuid })]],
+    answers: [['Demote it', () => {
+      // Back in the table the map's row is open, so that its Promote, which the keyboard goes to, is there.
+      mine.openMaps.add(id);
+      askFloor(mine, 'Demote floor plan', { action: 'demote', rank_uuid: plan.rank_uuid });
+    }]],
     stands: () => mine.body.floorplans.some((each) => each.rank_uuid === plan.rank_uuid),
   });
 }
@@ -2046,24 +2052,22 @@ function replaceable(plans, map) {
 }
 
 /**
- * The buttons of the row of a map that is no floor plan, `row`: to rename the
- * map, to have the robot keep it as a new floor plan, to have it keep the map
- * in place of another, and to delete it from the server. Replace takes a floor
- * plan from the robot and Delete cannot be undone, so they only ask, in a
- * popover. Promote has the name to the keyboard that Demote has
- * in the block of a floor plan: a map goes from the one to the other as it is
- * promoted or demoted, and the keyboard goes with it.
+ * The buttons in the opened row of a map that is no floor plan, `row`, under
+ * what it says of its run (user): to have the robot keep the map as a new
+ * floor plan, and to have it keep the map in place of another, which takes a
+ * floor plan from the robot and so only asks, in a popover. Promote has the
+ * name to the keyboard that Demote has in the block of a floor plan: a map
+ * goes from the one to the other as it is promoted or demoted, and the
+ * keyboard goes with it.
  */
-function mapTools(mine, robot, plans, row, map) {
+function floorTools(mine, robot, plans, row, map) {
   const { id } = row;
   const lone = replaceable(plans, map).length === 0 ? 'the robot is not known to have a floor plan to replace' : null;
   return [
-    renameButton(mine, row, true),
     robotButton(mine.floors, robot, 'Promote to floor plan', `floor-${id}`,
-      () => askFloor(mine, 'Promote to floor plan', { action: 'promote', map: id }), { glyph: 'promote', alone: true }),
-    robotButton(mine.floors, robot, 'Replace a floor plan with this map', `floor-swap-${id}`,
-      () => askReplace(mine, plans, row, map), { why: lone, glyph: 'replace', alone: true }),
-    dropMapButton(mine, row),
+      () => askFloor(mine, 'Promote to floor plan', { action: 'promote', map: id }), { glyph: 'promote' }),
+    robotButton(mine.floors, robot, 'Replace a floor plan', `floor-swap-${id}`,
+      () => askReplace(mine, plans, row, map), { why: lone, glyph: 'replace' }),
   ];
 }
 
@@ -4191,9 +4195,19 @@ function hero(mine, robot) {
     tabList(mine));
 }
 
-function panel(title, body, { hint, wide, tools } = {}) {
+/**
+ * A card of `title` and `body`, with `tools` beside the title and a `hint`
+ * under it, the whole width of the page where it is `wide`. `meta`, labels and
+ * values, stands after the title, as facts of what the panel is of.
+ */
+function panel(title, body, { hint, wide, tools, meta } = {}) {
+  const heading = h('h2', null, title);
   return h('section', { class: `card panel${wide ? ' wide' : ''}` },
-    h('div', { class: 'panel-head' }, h('h2', null, title), tools),
+    h('div', { class: 'panel-head' },
+      meta ? h('div', { class: 'panel-title' }, heading,
+        h('p', { class: 'panel-meta' }, meta.map(([label, value]) => h('span', null, h('span', { class: 'faint' }, label), ' ', value))))
+        : heading,
+      tools),
     hint && h('p', { class: 'hint' }, hint),
     body);
 }
