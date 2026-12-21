@@ -111,26 +111,27 @@ def cleaning(runs: list) -> tuple[str, dict]:
     return "cleaning.start", {"runs": _runs(runs, "runs")}
 
 
-def command(name: str, run: str) -> tuple[str, dict]:
+def command(name: str, runs: str) -> tuple[str, dict]:
     """The ability for the command ``name`` and what is sent with it, or a ``ValueError`` that says what is wrong.
 
-    ``run`` is the JSON of the one run a ``start`` is to clean, checked as a
-    run of an event of a schedule is and built anew, or empty for the run of
-    ``COMMANDS``. No other command takes one. The spec lets ``cleaning.start``
-    take several runs, the zones of one floor plan; here it is given one, and
-    no ``force_floorplan``, which a robot replaces with its own setting.
+    ``runs`` is the JSON of the list of runs a ``start`` is to clean, checked
+    as the runs of an event of a schedule are and built anew, or empty for the
+    run of ``COMMANDS``. No other command takes any. More runs than one are
+    the zones of one floor plan, as the spec has them, each with settings and
+    no-go lines of its own. No ``force_floorplan`` is sent, which a robot
+    replaces with its own setting.
     """
     if name not in COMMANDS:
         raise ValueError(f"command must be one of {', '.join(COMMANDS)}")
-    if not run:
+    if not runs:
         return COMMANDS[name]
     if name != "start":
-        raise ValueError("run is taken only with start")
+        raise ValueError("runs is taken only with start")
     try:
-        given = json.loads(run)
+        given = json.loads(runs)
     except (ValueError, RecursionError):  # as for an event of a schedule
-        raise ValueError("run must be JSON") from None
-    return "cleaning.start", {"runs": [_run(given, "run")]}
+        raise ValueError("runs must be JSON") from None
+    return cleaning(given)
 
 
 def _event(given: object, *, known: bool) -> dict:

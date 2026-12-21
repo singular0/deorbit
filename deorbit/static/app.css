@@ -516,7 +516,7 @@ h1 {
   z-index: 2;
   display: grid;
   gap: 10px;
-  width: 344px;
+  width: 420px;
   padding: 16px;
   border: 1px solid var(--line-strong);
   border-radius: 14px;
@@ -1767,17 +1767,32 @@ td.cell-clock {
   max-width: 100%;
 }
 
-/* The area or zone of a run and the mode it is cleaned in, side by side, with the button that takes a later run out. A long area gives way to the mode. */
+/* The area or zone of a run on a line of its own, and under it the mode and the navigation it is cleaned in, its no-go lines switch and the buttons that take a later run out and add one, side by side. */
 .slot-fields {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
   gap: 8px;
 }
 
+.slot-fields > select:first-child {
+  flex: 1 0 100%;
+}
+
 .slot-fields > select + select,
-.slot-fields > button {
+.slot-fields > button,
+.slot-fields > .nogo {
   flex: none;
+}
+
+/* A switch that is named beside it, where the field of the line is no line of its own. */
+.nogo {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13.5px;
 }
 }
 

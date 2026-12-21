@@ -2695,16 +2695,13 @@ function zoneOf(run) {
 
 /**
  * Whether the runs of an event are more than one, each of a zone of one floor
- * plan, which is what the spec lets runs be (6.1), and agree in their
- * navigation and in minding the no-go lines, which the form has one field for
- * each; each may be in a mode of its own. The form sets such runs, as it does
- * the one run of an event.
+ * plan, which is what the spec lets runs be (6.1); each may be in a mode and a
+ * navigation of its own and mind the no-go lines or not. The form sets such
+ * runs, as it does the one run of an event.
  */
 function zoned(runs) {
   const [first] = runs;
-  const same = (run, part, name) => record(run[part])[name] === record(first[part])[name];
-  return runs.length > 1 && runs.every((run) => floorOf(run) !== null && floorOf(run) === floorOf(first) && zoneOf(run) !== null
-    && same(run, 'settings', 'navigation_mode') && same(run, 'map', 'nogo_enabled'));
+  return runs.length > 1 && runs.every((run) => floorOf(run) !== null && floorOf(run) === floorOf(first) && zoneOf(run) !== null);
 }
 
 /**
@@ -2778,10 +2775,11 @@ function floorText(uuid, plans, whole = false) {
   return (plan && mapText(plan.name, plan.start)) ?? (whole ? uuid : short(uuid));
 }
 
-/** The modes `runs` clean in, in brackets to stand after their area, or false where none is given. */
-function modeAfter(runs) {
-  const modes = [...new Set(runs.map((run) => word(record(run.settings).mode)).filter(Boolean))];
-  return modes.length > 0 && ` (${modes.join(', ')})`;
+/** The modes `runs` clean in, and with `navigation` the navigation modes, in brackets to stand after their area, or false where none is given. */
+function modeAfter(runs, navigation = false) {
+  const set = (name) => [...new Set(runs.map((run) => word(record(run.settings)[name])).filter(Boolean))];
+  const said = [...set('mode'), ...(navigation ? set('navigation_mode') : [])];
+  return said.length > 0 && ` (${said.join(', ')})`;
 }
 
 /**
@@ -2802,9 +2800,11 @@ function floorShown(runs, plans, whole = false) {
   const lost = strays(runs.map(floorOf), plans);
   const several = runs.length > 1 && !zoned(runs);
   // The row says after each zone the mode it is cleaned in, or where it names no zone the modes of its runs after all.
+  // Their navigation too where the runs differ in it, which the Navigation column then lists.
+  const mixed = new Set(runs.map((run) => word(record(run.settings).navigation_mode))).size > 1;
   const zones = whole || several ? [] : runs.flatMap((run) => {
     const zone = zoneShown(run, plans);
-    return zone ? [[zone, modeAfter([run])]] : [];
+    return zone ? [[zone, modeAfter([run], mixed)]] : [];
   });
   return [
     lost.length > 0 && sign(strayed(lost)),
@@ -2871,7 +2871,7 @@ async function askSchedule(mine, action, label, more = {}) {
  * What the form starts from: the event it is to change, or one of a single run
  * on no floor plan when it is to add one. Of an event the form sets, of one run
  * or of zones of one floor plan, it has what the first run is set to, and as
- * `more` the zone and mode of each run after it.
+ * `more` the zone, mode, navigation and no-go lines of each run after it.
  */
 function draftOf(event) {
   const runs = event ? runsOf(event) : [{ settings: {}, map: null }];
@@ -2889,7 +2889,12 @@ function draftOf(event) {
     // cleans, or nothing for the whole of it; and whether the runs mind the floor plan's no-go lines.
     floor: (set && floorOf(runs[0])) || '',
     zone: (set && floorOf(runs[0]) && zoneOf(runs[0])) || '',
-    more: set ? runs.slice(1).map((run) => ({ zone: zoneOf(run), mode: among(MODES, record(run.settings).mode) })) : [],
+    more: set ? runs.slice(1).map((run) => ({
+      zone: zoneOf(run),
+      mode: among(MODES, record(run.settings).mode),
+      navigation: among(NAVIGATION_MODES, record(run.settings).navigation_mode),
+      nogo: record(run.map).nogo_enabled === true,
+    })) : [],
     nogo: set && record(runs[0].map).nogo_enabled === true,
     runs,
   };
@@ -2932,12 +2937,11 @@ function save(mine) {
     report(mine, 'schedule', { tone: 'bad', text: `${label}: choose each area once` });
     return;
   }
-  // The form has the settings, the floor plan and the zone of an event's only run, or of each run of an event of zones of
-  // one floor plan, which share the navigation and the no-go lines. The runs of any other event go back as the robot gave them.
-  const settings = (chosen) => ({ mode: chosen, navigation_mode: navigation });
+  // The form has the settings, the floor plan, the zone and the no-go lines of an event's only run, or of each run of an
+  // event of zones of one floor plan. The runs of any other event go back as the robot gave them.
   const changed = runs.length === 1 || zoned(runs) ? [
-    { ...runs[0], settings: settings(mode), map: placed(floor, zone, nogo) },
-    ...more.map((later) => ({ settings: settings(later.mode), map: placed(floor, later.zone, nogo) })),
+    { ...runs[0], settings: { mode, navigation_mode: navigation }, map: placed(floor, zone, nogo) },
+    ...more.map((later) => ({ settings: { mode: later.mode, navigation_mode: later.navigation }, map: placed(floor, later.zone, later.nogo) })),
   ] : runs;
   const event = sent({ id, enabled, days, time, runs: changed });
   askSchedule(mine, id === null ? 'add' : 'update', label, { event: JSON.stringify(event) });
@@ -3036,7 +3040,7 @@ function placeOf(plan) {
   return {
     uuid: plan.rank_uuid,
     label: floorText(plan.rank_uuid, [plan]),
-    zones: plan.zones.map((zone) => ({ track: zone.track_uuid, label: word(zone.name) ?? short(zone.track_uuid) })),
+    zones: plan.zones.map((zone) => ({ track: zone.track_uuid, label: word(zone.name) ?? short(zone.track_uuid), mode: zone.mode })),
   };
 }
 
@@ -3073,13 +3077,167 @@ function placeField(focus, floors, floor, zone, choose) {
   }, h('option', { value: '0', selected: floor === '' }, 'None'), choices);
 }
 
-/** The field that chooses the mode a run cleans in, as a list to stand beside the one of its area. `set` is told of a choice. */
-function modeField(focus, chosen, set, label = 'Mode') {
+/** A list of `values` to choose one from, to stand beside the one of an area. `set` is told of a choice. */
+function listField(focus, values, chosen, set, label) {
   return h('select', {
     'aria-label': label,
     'data-focus': focus,
     onchange: ({ target }) => set(target.value),
-  }, MODES.map((mode) => h('option', { value: mode, selected: mode === chosen }, mode)));
+  }, values.map((value) => h('option', { value, selected: value === chosen }, value)));
+}
+
+/** The field that chooses the mode a run cleans in. */
+function modeField(focus, chosen, set, label = 'Mode') {
+  return listField(focus, MODES, chosen, set, label);
+}
+
+/** The field that chooses the navigation mode of a run. */
+function navigationField(focus, chosen, set, label = 'Navigation') {
+  return listField(focus, NAVIGATION_MODES, chosen, set, label);
+}
+
+/** The mode a zone `known` to the page is kept with, where it is one a run takes, else null. */
+function zoneMode(known) {
+  return MODES.includes(known?.mode) ? known.mode : null;
+}
+
+/**
+ * The areas of a start or of an event of the schedule, which both set the same
+ * way: a line to each, the first with the floor plan and zone in the Area
+ * field, each later one a zone of that floor plan, and on every line beside
+ * its area the mode and the navigation of its run, a switch for its no-go
+ * lines and, at the end of the last, Add area, which a line after the first
+ * also has a button that takes it out before. `state` is what is set, the
+ * view's `start` or the form's draft: the `floor` and `zone` of the first area, its `mode`,
+ * `navigation` and `nogo`, and in `more` the `zone`, `mode`, `navigation` and
+ * `nogo` of each area after it. A zone chosen puts its own mode in its area; a
+ * new area is in the navigation, and minds the no-go lines, as the one before
+ * it. `floors` are the choices as `placeField` has them, `row` makes the line
+ * of a label and what it holds, `nogoFor` says whether a floor plan chosen
+ * minds its no-go lines to begin with, `changed` is told whenever what is set
+ * changes, and `away` is why the first area cannot be chosen, where it cannot.
+ * The fields are put right as a choice is made, since no field draws the page
+ * again; Add area and Remove do, and put the keyboard where it was.
+ */
+function areaRows(mine, state, { focus, floors, row, nogoFor, changed, away = null }) {
+  const zonesOf = (uuid) => floors.find((each) => each.uuid === uuid)?.zones ?? [];
+  // A switch for the no-go lines of an area, which names itself to the eye and the input to a screen reader.
+  const nogoSwitch = (id, area, label) => yesNo(label, id, area.nogo, (on) => {
+    area.nogo = on;
+    changed();
+  });
+  const labelled = (input) => h('label', { class: 'nogo' }, h('span', null, 'No-go lines'), input);
+  const listed = zonesOf(state.floor);
+  // A run after the first: its zone, its mode, navigation and no-go lines side by side, and a button that takes it out.
+  const later = (each, n) => {
+    const mode = modeField(`${focus}-zone-${n}-mode`, each.mode, (value) => { each.mode = value; changed(); }, `Mode of area ${n + 2}`);
+    const place = h('select', {
+      'aria-label': `Area ${n + 2}`,
+      'data-focus': `${focus}-zone-${n}`,
+      onchange: ({ target }) => {
+        const known = listed[Number(target.value)];
+        each.zone = known.track;
+        // The zone's own mode, as the floor plan keeps it.
+        const own = zoneMode(known);
+        if (own) {
+          each.mode = own;
+          mode.value = own;
+        }
+        changed();
+      },
+    }, listed.map((known, k) => h('option', { value: String(k), selected: known.track === each.zone }, known.label)));
+    return row(`Area ${n + 2}`, h('div', { class: 'slot-fields' },
+      place,
+      mode,
+      navigationField(`${focus}-zone-${n}-navigation`, each.navigation, (value) => { each.navigation = value; changed(); }, `Navigation of area ${n + 2}`),
+      labelled(nogoSwitch(`${focus}-zone-${n}-nogo`, each, `No-go lines of area ${n + 2}`)),
+      h('button', {
+        class: 'button tool',
+        type: 'button',
+        'aria-label': `Remove area ${n + 2}`,
+        title: 'Remove area',
+        'data-focus': `${focus}-zone-${n}-drop`,
+        onclick: () => {
+          getSelection().removeAllRanges();
+          state.more.splice(n, 1);
+          drawRobot(mine);
+          // To the area that took its place, or else to Add area.
+          app.querySelector(`[data-focus="${focus}-zone-${n < state.more.length ? n : 'add'}"]`)?.focus();
+        },
+      }, icon('cross'))));
+  };
+  const laterRows = state.more.map(later);
+  const firstMode = modeField(`${focus}-mode`, state.mode, (value) => { state.mode = value; changed(); });
+  const firstNogo = nogoSwitch(`${focus}-nogo`, state, 'No-go lines');
+  // On no floor plan, a run has no no-go lines to mind.
+  firstNogo.disabled = state.floor === '';
+  const firstPlace = placeField(`${focus}-floor`, floors, state.floor, state.zone, (floor, zone) => choose(floor, zone));
+  if (away !== null) {
+    firstPlace.disabled = true;
+    firstPlace.title = `Area: ${away}`;
+  }
+  // The zones of the floor plan chosen that no area cleans yet.
+  const left = () => {
+    const chosen = new Set([state.zone, ...state.more.map((each) => each.zone)]);
+    return zonesOf(state.floor).filter((zone) => !chosen.has(zone.track));
+  };
+  // An area on the first of those, in the navigation of the area before it and minding the lines as that does, in the mode its zone is kept with.
+  const addButton = h('button', {
+    class: 'button tool',
+    type: 'button',
+    'aria-label': 'Add area',
+    'data-focus': `${focus}-zone-add`,
+    onclick: () => {
+      const [next] = left();
+      if (!next) return;
+      getSelection().removeAllRanges();
+      const before = state.more.at(-1) ?? state;
+      state.more.push({ zone: next.track, mode: zoneMode(next) ?? before.mode, navigation: before.navigation, nogo: before.nogo });
+      drawRobot(mine);
+      app.querySelector(`[data-focus="${focus}-zone-${state.more.length - 1}"]`)?.focus();
+    },
+  }, icon('plus'));
+  // Add area is there while the first area is a zone, and can be pressed while there is one left.
+  const addable = () => {
+    addButton.hidden = state.zone === '';
+    addButton.disabled = left().length === 0;
+    addButton.title = addButton.disabled ? 'Add area: no other area of this floor plan is listed' : 'Add area';
+  };
+  const firstFields = h('div', { class: 'slot-fields' },
+    firstPlace,
+    firstMode,
+    navigationField(`${focus}-navigation`, state.navigation, (value) => { state.navigation = value; changed(); }),
+    labelled(firstNogo));
+  (laterRows.length > 0 ? laterRows.at(-1).querySelector('.slot-fields') : firstFields).append(addButton);
+  addable();
+  const choose = (floor, zone) => {
+    if (floor !== state.floor) state.nogo = nogoFor(floor);
+    // The later areas are zones of the floor plan of the first, so they go once the field chooses no zone of that one.
+    if (state.more.length > 0 && (floor !== state.floor || zone === '')) {
+      state.more = [];
+      for (const each of laterRows.splice(0)) each.remove();
+      firstFields.append(addButton);
+    }
+    const own = zone === '' ? null : zoneMode(zonesOf(floor).find((known) => known.track === zone));
+    if (own) {
+      state.mode = own;
+      firstMode.value = own;
+    }
+    state.floor = floor;
+    state.zone = zone;
+    firstNogo.disabled = floor === '';
+    firstNogo.checked = state.nogo;
+    addable();
+    changed();
+  };
+  return { rows: [row('Area', firstFields), ...laterRows], choose };
+}
+
+/** What a run is set to, as words to stand after its area: its mode and navigation in brackets, and whether it minds no-go lines. */
+function runWords(run) {
+  const settings = record(run.settings);
+  const said = [word(settings.mode), word(settings.navigation_mode)].filter(Boolean);
+  return [said.length > 0 && ` (${said.join(', ')})`, record(run.map).nogo_enabled === true && ' · minding no-go lines'];
 }
 
 /**
@@ -3111,8 +3269,6 @@ function scheduleForm(mine, robot, plans, event, draft = null, back = null) {
   const ownNogo = own !== null && record(runs[0].map).nogo_enabled === true;
   // The settings, the floor plan and the zones of the runs have fields where the form says all they are set to.
   const set = draft !== null && formed;
-  // Whether the event is of several zones of one floor plan, each with a mode of its own.
-  const several = set ? draft.more.length > 0 : zoned(runs);
   // The floor plans the robot is not known to have: of an event the form sets the one it is on and the one last chosen here.
   const lost = draft === null ? [] : strays(formed ? [own, draft.floor] : runs.map(floorOf), plans);
   // The zones of a floor plan the runs clean, or were last given here, that the server did not have the robot keep. Each stays
@@ -3135,107 +3291,33 @@ function scheduleForm(mine, robot, plans, event, draft = null, back = null) {
     const uuid = set ? draft.floor : runs.length > 0 ? floorOf(runs[0]) : null;
     // Of more runs than one, the zones of each on that floor plan, and its lines where one of them minds them.
     const runsOn = runs.filter((run) => floorOf(run) === uuid);
-    const shown = set ? { zones: [draft.zone, ...draft.more.map((later) => later.zone)].filter(Boolean), nogo: draft.nogo }
+    const shown = set ? { zones: [draft.zone, ...draft.more.map((later) => later.zone)].filter(Boolean), nogo: [draft, ...draft.more].some((area) => area.nogo) }
       : { zones: runsOn.map(zoneOf).filter(Boolean), nogo: runsOn.some((run) => record(run.map).nogo_enabled === true) };
     const made = plans.find((known) => known.rank_uuid === uuid);
     picture.replaceChildren(...(made ? [drawing(mine, made.map_id, back, shown)] : []));
   };
   depict();
-  const nogoField = set && yesNo('No-go lines', 'plan-nogo', draft.nogo, (on) => {
-    draft.nogo = on;
-    depict();
-  });
-  // On no floor plan, a run has no no-go lines to mind.
-  if (set) nogoField.disabled = draft.floor === '';
   // A line names its field to the eye, and this to a screen reader.
   const pick = (label, focus, on, flip) => h('label', { class: 'pick' },
     h('input', { type: 'checkbox', checked: on, 'data-focus': focus, onchange: ({ target }) => flip(target.checked) }),
     h('span', null, label));
-  // The zones of the floor plan chosen as its field lists them, which a run after the first is put on one of.
-  const listed = set ? floors.find((each) => each.uuid === draft.floor)?.zones ?? [] : [];
-  // A run after the first: its zone and its mode side by side, as the first run has them, and a button that takes the run out.
-  const later = (each, n) => [
-    line(`Area ${n + 2}`, h('div', { class: 'slot-fields' },
-      h('select', {
-        'aria-label': `Area ${n + 2}`,
-        'data-focus': `plan-zone-${n}`,
-        onchange: ({ target }) => {
-          each.zone = listed[Number(target.value)].track;
-          depict();
-        },
-      }, listed.map((known, k) => h('option', { value: String(k), selected: known.track === each.zone }, known.label))),
-      modeField(`plan-zone-${n}-mode`, each.mode, (mode) => { each.mode = mode; }, `Mode of area ${n + 2}`),
-      h('button', {
-        class: 'button tool',
-        type: 'button',
-        'aria-label': `Remove area ${n + 2}`,
-        title: 'Remove area',
-        'data-focus': `plan-zone-${n}-drop`,
-        onclick: () => {
-          getSelection().removeAllRanges();
-          draft.more.splice(n, 1);
-          drawRobot(mine);
-          // To the area that took its place, or else to Add area.
-          app.querySelector(`[data-focus="plan-zone-${n < draft.more.length ? n : 'add'}"]`)?.focus();
-        },
-      }, icon('cross')))),
-  ];
-  const laterLines = set ? draft.more.flatMap(later) : [];
-  // The zones the server had the robot keep of the floor plan chosen that no run cleans yet.
-  const left = () => {
-    const chosen = new Set([draft.zone, ...draft.more.map((each) => each.zone)]);
-    return (plans.find((known) => known.rank_uuid === draft.floor)?.zones ?? []).filter((zone) => !chosen.has(zone.track_uuid));
-  };
-  // A run on the first of those, in the mode of the run before it.
-  const addButton = h('button', {
-    class: 'button tool',
-    type: 'button',
-    'aria-label': 'Add area',
-    'data-focus': 'plan-zone-add',
-    onclick: () => {
-      const [next] = left();
-      if (!next) return;
-      getSelection().removeAllRanges();
-      draft.more.push({ zone: next.track_uuid, mode: (draft.more.at(-1) ?? draft).mode });
-      drawRobot(mine);
-      app.querySelector(`[data-focus="plan-zone-${draft.more.length - 1}"]`)?.focus();
-    },
-  }, icon('plus'));
-  // Add area is there while the field of the floor plan chooses a zone, and can be pressed while there is one left.
-  const addable = () => {
-    addButton.hidden = draft.zone === '';
-    addButton.disabled = left().length === 0;
-    addButton.title = addButton.disabled ? 'Add area: no other area of this floor plan is listed' : 'Add area';
-  };
-  // The area of the first run and its mode. Add area stands at the end of the last run's line, after the button that takes a later run out.
-  const firstFields = set && h('div', { class: 'slot-fields' },
-    placeField('plan-floor', floors, draft.floor, draft.zone, (floor, zone) => choose(floor, zone)),
-    modeField('plan-mode', draft.mode, (mode) => { draft.mode = mode; }));
-  if (set) {
-    (draft.more.length > 0 ? laterLines.at(-1).querySelector('.slot-fields') : firstFields).append(addButton);
-    addable();
-  }
   // On the floor plan the run is on, its no-go lines are as the robot gave them, and on another they are minded where
   // the server had the robot keep some. Another zone of the floor plan that is chosen leaves them as they are.
-  const choose = (floor, zone) => {
-    if (floor !== draft.floor) draft.nogo = floor === own ? ownNogo : Boolean(plans.find((known) => known.rank_uuid === floor)?.nogo);
-    // The later zones are of the floor plan of the first, so they go once the field chooses no zone of that one. No field draws the page again, so the lines are moved here.
-    if (draft.more.length > 0 && (floor !== draft.floor || zone === '')) {
-      draft.more = [];
-      for (const each of laterLines) each.remove();
-      firstFields.append(addButton);
-    }
-    draft.floor = floor;
-    draft.zone = zone;
-    nogoField.disabled = floor === '';
-    nogoField.checked = draft.nogo;
-    addable();
-    depict();
-  };
-  // After all the areas of the event, and before its no-go lines.
-  const navigationLine = line('Navigation', set
-    ? oneOf('Navigation', 'plan-navigation', NAVIGATION_MODES, draft.navigation, (value) => { draft.navigation = value; })
-    : setting(runs, 'navigation_mode'));
+  const areas = set && areaRows(mine, draft, {
+    focus: 'plan',
+    floors,
+    row: line,
+    nogoFor: (floor) => (floor === own ? ownNogo : Boolean(plans.find((known) => known.rank_uuid === floor)?.nogo)),
+    changed: depict,
+  });
+  // Where the form has no fields, each area says what its run is set to after it.
+  const said = (run, n) => line(n === 0 ? 'Area' : `Area ${n + 1}`, [
+    ...(n === 0 ? [...[floorShown(runs, plans, true)].flat(), ...(zoneOf(run) === null ? [] : [' · '])] : []),
+    zoneShown(run, plans, true),
+    ...runWords(run),
+  ]);
+  // After all the areas of an event the form does not set, its navigation.
+  const navigationLine = line('Navigation', setting(runs, 'navigation_mode'));
   const lines = h('dl', { class: 'kv' },
     line('Time', draft === null ? plain(event.time) : h('input', {
       type: 'time',
@@ -3249,36 +3331,25 @@ function scheduleForm(mine, robot, plans, event, draft = null, back = null) {
       DAYS.map(([name, label]) => pick(label, `plan-${name}`, draft.days.includes(name), (on) => {
         draft.days = on ? [...draft.days, name] : draft.days.filter((day) => day !== name);
       })))),
-    // Each area has its mode on its line, as the fields do: in brackets after it where there are none. Runs that are no
-    // areas of one event have their modes on a line of their own.
-    line('Area', set ? firstFields : [
-      ...[floorShown(runs, plans, true)].flat(),
-      ...(ownZones.length > 0 ? [' · ', zoneShown(runs[0], plans, true)] : []),
-      formed && modeAfter(runs.slice(0, 1)),
-    ]),
-    !set && !formed && line('Mode', setting(runs, 'mode')),
-    set ? [...laterLines, navigationLine, line('No-go lines', nogoField)]
-      // Each later area with its mode after it, and the no-go lines, which the runs mind or not as one.
-      : several ? [
-        ...runs.slice(1).map((run, n) => line(`Area ${n + 2}`, [zoneShown(run, plans, true), modeAfter([run])])),
-        navigationLine,
-        line('No-go lines', flag(record(runs[0].map).nogo_enabled)),
-      ] : [
-        runs.length <= 1 && navigationLine,
-        own !== null && line('No-go lines', flag(record(runs[0].map).nogo_enabled)),
-        // The columns of an event of more runs than one have what its runs are set to between them.
-        ...(runs.length > 1 ? runs.map((run, n) => {
-          const settings = record(run.settings);
-          const said = [
-            word(settings.mode),
-            word(settings.navigation_mode),
-            zoneShown(run, plans, true),
-            record(run.map).nogo_enabled === true && 'minding no-go lines',
-          ].filter(Boolean);
-          return line(`Run ${n + 1}`, said.length > 0 ? said.join(' · ') : none());
-        }) : []),
-        runs.length > 1 && navigationLine,
-      ],
+    // Each area has its mode, navigation and no-go lines on its line, as the fields do: in brackets after it where there are
+    // none. Runs that are no areas of one event are each a line of their own.
+    set ? areas.rows : formed ? runs.map(said) : [
+      line('Area', [...[floorShown(runs, plans, true)].flat()]),
+      line('Mode', setting(runs, 'mode')),
+      runs.length <= 1 && navigationLine,
+      // The columns of an event of more runs than one have what its runs are set to between them.
+      ...(runs.length > 1 ? runs.map((run, n) => {
+        const settings = record(run.settings);
+        const words = [
+          word(settings.mode),
+          word(settings.navigation_mode),
+          zoneShown(run, plans, true),
+          record(run.map).nogo_enabled === true && 'minding no-go lines',
+        ].filter(Boolean);
+        return line(`Run ${n + 1}`, words.length > 0 ? words.join(' · ') : none());
+      }) : []),
+      runs.length > 1 && navigationLine,
+    ],
     line('Enabled', draft === null ? flag(event.enabled)
       : yesNo('Enabled', 'plan-enabled', draft.enabled, (on) => { draft.enabled = on; })));
   if (draft === null) return h('div', { class: 'slot-form' }, h('div', { class: 'slot-lines' }, lines), picture);
@@ -3726,9 +3797,9 @@ function startFailed(started, body) {
 
 /**
  * Send the robot a command and say in a toast how it went, in place of how the
- * one before it went. A start may be given the `run` it is to clean.
+ * one before it went. A start may be given the `runs` it is to clean.
  */
-async function send(mine, name, label, run = null) {
+async function send(mine, name, label, runs = null) {
   const listed = !UNLISTED.has(name);
   if (mine.command?.waiting || (listed && awaiting(mine))) return;
   // A selection would hold the page as it is, and the press has to show.
@@ -3738,11 +3809,11 @@ async function send(mine, name, label, run = null) {
   if (listed) mine.started = null;
   mine.command = { name, waiting: true };
   drawRobot(mine);
-  const address = `api/command?${new URLSearchParams({ ...mine.robot, command: name, ...(run && { run: JSON.stringify(run) }) })}`;
+  const address = `api/command?${new URLSearchParams({ ...mine.robot, command: name, ...(runs && { runs: JSON.stringify(runs) }) })}`;
   const [status, answer] = await ask(address, new AbortController(), COMMAND_TIMEOUT_MS, 'POST');
   const said = outcome(label, status, answer);
   // The spec has a robot answer this, with nothing more, to a start on a floor plan or a zone that it does not have.
-  if (status === 200 && answer.code === 422 && run?.map) {
+  if (status === 200 && answer.code === 422 && runs?.some((run) => run.map)) {
     said.text = `${label}: the robot answered 422, which it gives for a floor plan or a zone it does not have`;
   }
   report(mine, 'command', said);
@@ -3818,8 +3889,8 @@ function startToggle(mine, why, wait) {
 }
 
 /**
- * The menu of the Start button: the run a start from it is to clean, set as a
- * run of an event of the schedule is, and Start under it. The view's `start`
+ * The menu of the Start button: the runs a start from it is to clean, set as the
+ * runs of an event of the schedule are (`areaRows`), and Start under it. The view's `start`
  * holds what is chosen, as it is chosen, and keeps it while the page is open,
  * so the menu opens again on the last choice. A floor plan is one of `plans`,
  * those the server had the robot keep, and a zone one of its zones; the Start
@@ -3828,29 +3899,23 @@ function startToggle(mine, why, wait) {
  * `hold` why a press would do nothing for now, as for the other commands.
  * `away` is why the floor plan cannot be chosen, which is while the robot is
  * not on its base, when the run is on none: `show` sees to that. On no floor
- * plan there is no No-go lines, and the run minds none.
+ * plan the No-go lines switch is off and disabled, and the run minds none.
  */
 function startMenu(mine, plans, why, hold, away) {
   const start = mine.start;
   // A group of buttons is no one control that a label could hold, so its field is a block it names.
   const field = (label, control) => h(control.matches('input, select') ? 'label' : 'div', { class: 'start-field' },
     h('span', null, label), control);
-  const nogoField = yesNo('No-go lines', 'start-nogo', start.nogo, (on) => { start.nogo = on; });
-  const nogoLine = field('No-go lines', nogoField);
-  nogoLine.hidden = start.floor === '';
-  const placeChoice = placeField('start-floor', plans.map(placeOf), start.floor, start.zone, (floor, zone) => {
-    // Another floor plan minds its no-go lines where the server had the robot keep some, and another zone of the same one
-    // leaves them as they are. None is no floor plan of `plans`, so it minds none.
-    if (floor !== start.floor) start.nogo = Boolean(plans.find((plan) => plan.rank_uuid === floor)?.nogo);
-    start.floor = floor;
-    start.zone = zone;
-    nogoLine.hidden = floor === '';
-    nogoField.checked = start.nogo;
+  // Another floor plan minds its no-go lines where the server had the robot keep some, and another zone of the same one
+  // leaves them as they are. None is no floor plan of `plans`, so it minds none.
+  const areas = areaRows(mine, start, {
+    focus: 'start',
+    floors: plans.map(placeOf),
+    row: field,
+    nogoFor: (floor) => Boolean(plans.find((plan) => plan.rank_uuid === floor)?.nogo),
+    changed: () => {},
+    away,
   });
-  if (away !== null) {
-    placeChoice.disabled = true;
-    placeChoice.title = `Area: ${away}`;
-  }
   // Held back, not disabled, as the other commands are.
   const held = why === null && hold !== null;
   const button = h('button', {
@@ -3869,18 +3934,27 @@ function startMenu(mine, plans, why, hold, away) {
     onsubmit: (event) => {
       event.preventDefault();
       if (mine.command?.waiting || awaiting(mine)) return;
-      const run = { settings: { mode: start.mode, navigation_mode: start.navigation }, map: placed(start.floor, start.zone, start.nogo) };
+      const zones = [start.zone, ...start.more.map((later) => later.zone)];
+      if (new Set(zones).size < zones.length) {
+        report(mine, 'command', { tone: 'bad', text: 'Start: choose each area once' });
+        return;
+      }
+      const runs = [
+        { settings: { mode: start.mode, navigation_mode: start.navigation }, map: placed(start.floor, start.zone, start.nogo) },
+        ...start.more.map((later) => ({
+          settings: { mode: later.mode, navigation_mode: later.navigation },
+          map: placed(start.floor, later.zone, later.nogo),
+        })),
+      ];
       start.open = false;
       // A field that kept the focus would hold the page as it is, as a selection would, and the press has to show.
       button.focus();
-      send(mine, 'start', 'Start', run);
+      send(mine, 'start', 'Start', runs);
       // The menu went with the press, so the keyboard goes to the Start that is waiting for the robot's answer.
       app.querySelector('[data-focus="can_start"]')?.focus();
     },
   },
-  field('Area', h('div', { class: 'slot-fields' }, placeChoice, modeField('start-mode', start.mode, (mode) => { start.mode = mode; }))),
-  field('Navigation', oneOf('Navigation', 'start-navigation', NAVIGATION_MODES, start.navigation, (value) => { start.navigation = value; })),
-  nogoLine,
+  areas.rows,
   plans.length === 0 && h('p', { class: 'hint' }, 'No floor plans yet: a map is made one on the Maps tab.'),
   h('div', { class: 'slot-tools' }, button));
 }
@@ -4407,6 +4481,8 @@ function show(mine, status, body) {
       const kept = isOn(body.robot.is_docked) ? plansOf(body).find((plan) => plan.rank_uuid === start.floor) : null;
       if (!kept) start.floor = '';
       if (!kept?.zones.some((zone) => zone.track_uuid === start.zone)) start.zone = '';
+      // The areas after the first are zones of its floor plan, so they go with it, or with the zones the robot is no more kept to have.
+      start.more = start.zone === '' ? [] : start.more.filter((later) => kept.zones.some((zone) => zone.track_uuid === later.zone));
       if (start.floor === '') start.nogo = false;
       // A start the robot accepted may still not clean, which the robot says only afterwards. That is said in the toast
       // of the commands, in place of its having been accepted, and stays until it is closed, as a command that failed does.
@@ -4501,7 +4577,7 @@ function navigate() {
     started: null,
     // Whether the menu of the Start button is open, and the run it sets: the settings, the floor plan by what the robot
     // knows it by or nothing for none, its zone the same way or nothing for the whole of it, and whether it minds its no-go lines.
-    start: { open: false, mode: MODES[0], navigation: NAVIGATION_MODES[0], floor: '', zone: '', nogo: false },
+    start: { open: false, mode: MODES[0], navigation: NAVIGATION_MODES[0], floor: '', zone: '', nogo: false, more: [] },
     // How each request below went is said in a toast, and none of it is kept here.
     // The connection the schedule was last asked of, by when it began; what is waited for; what the robot gave;
     // and the form, when one is open.

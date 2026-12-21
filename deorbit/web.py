@@ -343,9 +343,9 @@ class Web:
         """Send a robot the command the query names, and answer with what the robot said or why it said nothing."""
         asked = parse_qs(query)
         try:
-            # A start may name the run it is to clean, as JSON in the query as an event of a schedule is, and
+            # A start may name the runs it is to clean, as JSON in the query as an event of a schedule is, and
             # checked whole before anything is sent: a robot may drop a body it cannot read without a word.
-            ability, params = command(*(asked.get(key, [""])[0] for key in ("command", "run")))
+            ability, params = command(*(asked.get(key, [""])[0] for key in ("command", "runs")))
         except ValueError as exc:
             return 400, _JSON, _json({"error": str(exc)})
         # Whether the robot's last state said it would accept the command is not
