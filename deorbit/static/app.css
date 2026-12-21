@@ -578,7 +578,7 @@ h1 {
   justify-content: center;
   gap: 7px;
   height: var(--control);
-  padding: 0 13px 0 10px;
+  padding: 0 13px;
   border: 1px solid var(--line);
   border-radius: var(--radius-control);
   background: transparent;
@@ -589,6 +589,12 @@ h1 {
   white-space: nowrap;
   cursor: pointer;
   transition: color 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+}
+
+/* An icon before the label has blank space of its own at its left, so less padding there keeps the two sides even. */
+.command:not(.tool, .caret):has(> .icon:first-child),
+.button:not(.tool, .caret):has(> .icon:first-child) {
+  padding-left: 10px;
 }
 
 .command {
