@@ -2869,11 +2869,17 @@ function floorText(uuid, plans, whole = false) {
   return (plan && mapText(plan.name, plan.start)) ?? (whole ? uuid : short(uuid));
 }
 
-/** The modes `runs` clean in, and with `navigation` the navigation modes, in brackets to stand after their area, or false where none is given. */
-function modeAfter(runs, navigation = false) {
-  const set = (name) => [...new Set(runs.map((run) => word(record(run.settings)[name])).filter(Boolean))];
-  const said = [...set('mode'), ...(navigation ? set('navigation_mode') : [])];
-  return said.length > 0 && ` (${said.join(', ')})`;
+/**
+ * What `runs` are set to, in brackets to stand after their area, as
+ * "(eco · gentle · no-go lines)" (user): the mode, the navigation and, where
+ * they mind them, the no-go lines; of runs that differ, every mode and
+ * navigation of theirs. False where nothing is given.
+ */
+function runWords(runs) {
+  const set = (name) => [...new Set(runs.map((run) => word(record(run.settings)[name])).filter(Boolean))].join(', ');
+  const nogo = runs.some((run) => record(run.map).nogo_enabled === true) && 'no-go lines';
+  const said = [set('mode'), set('navigation_mode'), nogo].filter(Boolean);
+  return said.length > 0 && ` (${said.join(' · ')})`;
 }
 
 /**
@@ -2893,12 +2899,10 @@ function floorShown(runs, plans, whole = false) {
   const plan = uuid && plans.find((known) => known.rank_uuid === uuid);
   const lost = strays(runs.map(floorOf), plans);
   const several = runs.length > 1 && !zoned(runs);
-  // The row says after each zone the mode it is cleaned in, or where it names no zone the modes of its runs after all.
-  // Their navigation too where the runs differ in it, which the Navigation column then lists.
-  const mixed = new Set(runs.map((run) => word(record(run.settings).navigation_mode))).size > 1;
+  // The row says after each zone what its run is set to, or where it names no zone what its runs are set to after all.
   const zones = whole || several ? [] : runs.flatMap((run) => {
     const zone = zoneShown(run, plans);
-    return zone ? [[zone, modeAfter([run], mixed)]] : [];
+    return zone ? [[zone, runWords([run])]] : [];
   });
   return [
     lost.length > 0 && sign(strayed(lost)),
@@ -2907,7 +2911,7 @@ function floorShown(runs, plans, whole = false) {
       : whole ? uuid : h('span', { title: uuid }, short(uuid)),
     !whole && several && ` · ${runs.length} runs`,
     ...zones.flatMap((zone, n) => [n === 0 ? ' · ' : ', ', ...zone]),
-    !whole && zones.length === 0 && modeAfter(runs),
+    !whole && zones.length === 0 && runWords(runs),
   ];
 }
 
@@ -3327,13 +3331,6 @@ function areaRows(mine, state, { focus, floors, row, nogoFor, changed, away = nu
   return { rows: [row('Area', firstFields), ...laterRows], choose };
 }
 
-/** What a run is set to, as words to stand after its area: its mode and navigation in brackets, and whether it minds no-go lines. */
-function runWords(run) {
-  const settings = record(run.settings);
-  const said = [word(settings.mode), word(settings.navigation_mode)].filter(Boolean);
-  return [said.length > 0 && ` (${said.join(', ')})`, record(run.map).nogo_enabled === true && ' · minding no-go lines'];
-}
-
 /**
  * The form of an event of the schedule: a line to each thing the event has, as
  * a map has its facts, which is what a row of the schedule opens on. An event
@@ -3404,14 +3401,13 @@ function scheduleForm(mine, robot, plans, event, draft = null, back = null) {
     nogoFor: (floor) => (floor === own ? ownNogo : Boolean(plans.find((known) => known.rank_uuid === floor)?.nogo)),
     changed: depict,
   });
-  // Where the form has no fields, each area says what its run is set to after it.
+  // Where the form has no fields, each area says what its run is set to after it. The areas of an event the form sets share
+  // the floor plan named on the first; those of another event of several runs each name their own.
   const said = (run, n) => line(n === 0 ? 'Area' : `Area ${n + 1}`, [
-    ...(n === 0 ? [...[floorShown(runs, plans, true)].flat(), ...(zoneOf(run) === null ? [] : [' · '])] : []),
+    ...(n === 0 || !formed ? [...[floorShown(formed ? runs : [run], plans, true)].flat(), ...(zoneOf(run) === null ? [] : [' · '])] : []),
     zoneShown(run, plans, true),
-    ...runWords(run),
+    runWords([run]),
   ]);
-  // After all the areas of an event the form does not set, its navigation.
-  const navigationLine = line('Navigation', setting(runs, 'navigation_mode'));
   const lines = h('dl', { class: 'kv' },
     line('Time', draft === null ? plain(event.time) : h('input', {
       type: 'time',
@@ -3426,24 +3422,8 @@ function scheduleForm(mine, robot, plans, event, draft = null, back = null) {
         draft.days = on ? [...draft.days, name] : draft.days.filter((day) => day !== name);
       })))),
     // Each area has its mode, navigation and no-go lines on its line, as the fields do: in brackets after it where there are
-    // none. Runs that are no areas of one event are each a line of their own.
-    set ? areas.rows : formed ? runs.map(said) : [
-      line('Area', [...[floorShown(runs, plans, true)].flat()]),
-      line('Mode', setting(runs, 'mode')),
-      runs.length <= 1 && navigationLine,
-      // The columns of an event of more runs than one have what its runs are set to between them.
-      ...(runs.length > 1 ? runs.map((run, n) => {
-        const settings = record(run.settings);
-        const words = [
-          word(settings.mode),
-          word(settings.navigation_mode),
-          zoneShown(run, plans, true),
-          record(run.map).nogo_enabled === true && 'minding no-go lines',
-        ].filter(Boolean);
-        return line(`Run ${n + 1}`, words.length > 0 ? words.join(' · ') : none());
-      }) : []),
-      runs.length > 1 && navigationLine,
-    ],
+    // none.
+    set ? areas.rows : runs.length > 0 ? runs.map(said) : line('Area', floorShown(runs, plans, true)),
     line('Enabled', draft === null ? flag(event.enabled)
       : yesNo('Enabled', 'plan-enabled', draft.enabled, (on) => { draft.enabled = on; })));
   if (draft === null) return h('div', { class: 'slot-form' }, h('div', { class: 'slot-lines' }, lines), picture);
@@ -3487,12 +3467,11 @@ function scheduleForm(mine, robot, plans, event, draft = null, back = null) {
   picture);
 }
 
-// The columns of the schedule: when an event starts and on which days, what
-// its runs are set to, and the area they clean, with the mode after it.
+// The columns of the schedule: when an event starts and on which days, and
+// the area its runs clean, with what they are set to after it.
 const SCHEDULE_COLUMNS = [
   ['Time', 'clock'],
   ['Days', 'days'],
-  ['Navigation', 'setting', true],
   ['Area', 'floor', true],
 ];
 
@@ -3541,7 +3520,6 @@ function slot(mine, robot, event, n, plans) {
     cells: [
       plain(event.time),
       daysOf(event),
-      setting(runs, 'navigation_mode'),
       floorShown(runs, plans),
     ],
     tools: [

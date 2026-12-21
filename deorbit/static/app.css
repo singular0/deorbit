@@ -1430,11 +1430,6 @@ h2 {
   width: 5.5rem;
 }
 
-/* What the runs of one are set to. */
-.table th.cell-setting {
-  width: 7rem;
-}
-
 /* Room for the buttons of a row, in a table whose rows have some: for as many icons as the most a row has. */
 .table th.cell-tools {
   width: max(7rem, calc(var(--tools) * 30px + (var(--tools) - 1) * 6px));
