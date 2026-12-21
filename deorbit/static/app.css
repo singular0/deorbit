@@ -1435,6 +1435,31 @@ h2 {
   width: max(7rem, calc(var(--tools) * 30px + (var(--tools) - 1) * 6px));
 }
 
+/*
+  A table that fits its columns to what is in them, the schedule's: the days as wide as their chips on one
+  line, and the area the rest. What a row opens on is laid out in the width the rows give it and widens none.
+*/
+.table.fit {
+  table-layout: auto;
+}
+
+.table.fit th.cell-days {
+  width: 1%;
+}
+
+.table.fit .days {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.table.fit .day {
+  overflow-wrap: normal;
+}
+
+.table.fit .entry-detail > td > * {
+  contain: inline-size;
+}
+
 /* A row, with what is said under it and what it opens on. */
 .entry {
   border-top: 1px solid var(--line);
@@ -2266,6 +2291,10 @@ td.cell-clock {
 
   .table thead {
     display: none;
+  }
+
+  .table.fit .days {
+    flex-wrap: wrap;
   }
 
   .table .entry-row {

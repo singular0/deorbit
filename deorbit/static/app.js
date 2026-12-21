@@ -1149,14 +1149,16 @@ function entry(columns, open, tooled, { id, focus, cells, tools, detail, dim, pi
 /**
  * A table of rows that open: the names of its `columns`, then `rows`, each as
  * `entry` takes one. `label` names it to a screen reader. It has a column for
- * the buttons of its rows where any row has some.
+ * the buttons of its rows where any row has some. A table that is `fit` has
+ * columns as wide as what is in them, where the others are as wide as the
+ * stylesheet says.
  */
-function table(label, columns, open, rows) {
+function table(label, columns, open, rows, fit = false) {
   const tooled = rows.some((row) => row.tools);
   // Over the buttons of a row, which need no name to the eye, and as wide as the most a row has.
   const tools = tooled && h('th', { class: 'cell-tools', scope: 'col', 'aria-label': 'Actions' });
   if (tools) tools.style.setProperty('--tools', Math.max(...rows.map((row) => (row.tools ?? []).filter(Boolean).length)));
-  return h('table', { class: 'table', 'aria-label': label },
+  return h('table', { class: fit ? 'table fit' : 'table', 'aria-label': label },
     h('thead', null, h('tr', null,
       columns.map(([title, kind]) => h('th', { class: `cell-${kind}`, scope: 'col' }, title)),
       tools)),
@@ -2885,9 +2887,10 @@ function runWords(runs) {
  * shows it, by what its map is called. One whose map the server
  * does not know is shown by what the robot knows it by: for the row of the
  * event how that begins, the rest of which is told to a pointer that rests on
- * it, and for the event's form `whole`. The row has after it the zones of it
- * that are cleaned, or how many runs there are where they are more than one and
- * not zones of one floor plan.
+ * it, and for the event's form `whole`. The row has after it, after a colon,
+ * the zones of it that are cleaned, as "Floor plan: Zone 1 · Zone 2" (user),
+ * or how many runs there are where they are more than one and not zones of
+ * one floor plan.
  */
 function floorShown(runs, plans, whole = false) {
   if (runs.length === 0) return none('No runs');
@@ -2896,19 +2899,15 @@ function floorShown(runs, plans, whole = false) {
   const plan = uuid && plans.find((known) => known.rank_uuid === uuid);
   const lost = strays(runs.map(floorOf), plans);
   const several = runs.length > 1 && !zoned(runs);
-  // The row says after each zone what its run is set to, or where it names no zone what its runs are set to after all.
-  const zones = whole || several ? [] : runs.flatMap((run) => {
-    const zone = zoneShown(run, plans);
-    return zone ? [[zone, runWords([run])]] : [];
-  });
+  // The row names the zones alone, with nothing of what their runs are set to (user), which the form says.
+  const zones = whole || several ? [] : runs.map((run) => zoneShown(run, plans)).filter(Boolean);
   return [
     lost.length > 0 && sign(strayed(lost)),
     place === null ? none() : uuid === null ? none('Unnamed') : plan && mapText(plan.name, plan.start) !== null
       ? mapShown(plan.name, plan.start)
       : whole ? uuid : h('span', { title: uuid }, short(uuid)),
     !whole && several && ` · ${runs.length} runs`,
-    ...zones.flatMap((zone, n) => [n === 0 ? ' · ' : ', ', ...zone]),
-    !whole && zones.length === 0 && runWords(runs),
+    ...zones.flatMap((zone, n) => [n === 0 ? ': ' : ' · ', zone]),
   ];
 }
 
@@ -3552,7 +3551,7 @@ function schedulePanel(mine, body) {
       && h('p', { class: 'plan-note warn' }, 'The robot says that its schedule as a whole is off, which nothing here can change.'),
     shown !== null && events.length === 0 && !adding && h('p', { class: 'plan-note' }, none('No events.')),
     events.length > 0
-      && table('Schedule', SCHEDULE_COLUMNS, mine.openSlots, events.map((event, n) => slot(mine, robot, event, n, plans))),
+      && table('Schedule', SCHEDULE_COLUMNS, mine.openSlots, events.map((event, n) => slot(mine, robot, event, n, plans)), true),
     adding && scheduleForm(mine, robot, plans, null, plan.form, 'plan-add'),
   ], { wide: true, tools });
 }
