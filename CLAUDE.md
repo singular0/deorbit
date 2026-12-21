@@ -37,6 +37,8 @@ docker compose up --build        # the same in a container, as the README has it
 docker compose run --rm deorbit python -m deorbit.certs [HOST ...]
 ```
 
+- Python runs from the virtualenv in `.venv` (user), which has the dependencies installed and is gitignored: run the commands above as `.venv/bin/python -m unittest` and so on, or after `source .venv/bin/activate`. The `python` on the PATH outside it lacks the dependencies, so the tests fail to import there. Where `.venv` is missing, make it with `python3 -m venv .venv && .venv/bin/pip install -e .`.
+
 - `python -m deorbit.certs` with hosts keeps the CA in `certs/` and reissues only the server certificate, for names other than `orbital.deorbit`, such as the production hostname a stock robot uses. A robot that rejects the certificate shows on the console as a `TLS handshake failed` line.
 - The web UI is at `http://localhost:8080`. It has no build step, and `static/` is read once at startup, so restart the server to see an edit, which an open page then offers to reload.
 - There is no linter or formatter.
