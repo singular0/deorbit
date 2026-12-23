@@ -49,6 +49,9 @@ mqtt_username:            # empty: connect without logging in
 mqtt_password:
 mqtt_topic: deorbit       # what the robots' topics start with
 mqtt_discovery_prefix: homeassistant   # where Home Assistant looks for devices
+# Whether zones cleaned from Home Assistant respect the floor plan's no-go lines.
+# When true, a robot can't get to a zone that a line cuts off from its base.
+mqtt_nogo_lines: false
 
 # IANA time zone sent to robots at login, for example Europe/London.
 # Left empty, this machine's zone is used.

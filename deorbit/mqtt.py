@@ -34,8 +34,9 @@ _STOP_TIMEOUT = 2.0
 _QOS = 1
 
 # The mode a start from Home Assistant cleans in until it is given another as
-# the vacuum's fan speed: that of the web UI's Start. The fan speed is kept
-# while the server runs, and not in the database.
+# the vacuum's fan speed: that of the web UI's Start. Zones are cleaned in their
+# own modes until then. The fan speed is kept while the server runs, and not in
+# the database.
 _MODE = "eco"
 # What Home Assistant's vacuum sends on its command topic, but for ``start``,
 # and the command of ``COMMANDS`` each is.
@@ -515,12 +516,15 @@ class Mqtt:
         if row is None or not row["is_docked"]:
             log.warning("Home Assistant: [%s] the robot cleans zones only from its base, and is not on it", robot)
             return
-        nogo = {track["rank_uuid"] for track in tracks if track["type"] == "no-go"}
+        # The no-go lines are minded only where the settings say so: one may bar the way from the base to a
+        # zone, and the robot then stands there with its brush on and reports nothing.
+        minded = self._config.mqtt_nogo_lines
+        nogo = {track["rank_uuid"] for track in tracks if minded and track["type"] == "no-go"}
+        chosen = self._modes.get(robot)
         runs = [
             {
-                # Each zone in the mode it was given, which is what it has the mode for.
-                "settings": {"mode": zones[each]["mode"], "navigation_mode": "normal"},
-                # And minding the floor plan's no-go lines where there are some.
+                # In the fan speed Home Assistant set, or each zone in the mode it is kept with while it has set none.
+                "settings": {"mode": chosen or zones[each]["mode"], "navigation_mode": "normal"},
                 "map": {"rank_id": zones[each]["rank_uuid"], "track_id": each, "nogo_enabled": zones[each]["rank_uuid"] in nogo},
             }
             for each in dict.fromkeys(given)

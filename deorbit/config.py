@@ -79,6 +79,7 @@ class Config:
     mqtt_password: str = ""
     mqtt_topic: str = "deorbit"  # what the topics of the robots start with
     mqtt_discovery_prefix: str = "homeassistant"  # where Home Assistant looks for devices
+    mqtt_nogo_lines: bool = False  # whether the zones it has cleaned mind the no-go lines, which may bar the way to one
     timezone: str = field(default_factory=local_timezone)  # IANA name sent to robots at login
     heartbeat_interval: float = 30.0
     idle_timeout: float = 150.0  # robots send a heartbeat every 60 seconds

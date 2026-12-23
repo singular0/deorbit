@@ -64,6 +64,7 @@ class LoadTests(ConfigTestCase):
             "mqtt_password: secret\n"
             "mqtt_topic: home/robots\n"
             "mqtt_discovery_prefix: ha\n"
+            "mqtt_nogo_lines: true\n"
             "timezone: Europe/London\n"
             "heartbeat_interval: 5\n"
             "idle_timeout: 12.5\n"
@@ -92,6 +93,7 @@ class LoadTests(ConfigTestCase):
                 mqtt_password="secret",
                 mqtt_topic="home/robots",
                 mqtt_discovery_prefix="ha",
+                mqtt_nogo_lines=True,
                 timezone="Europe/London",
                 heartbeat_interval=5.0,
                 idle_timeout=12.5,

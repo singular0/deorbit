@@ -87,6 +87,7 @@ with a message that names it. Relative paths start at the folder that holds
 | `mqtt_password` | empty | Password for the broker. |
 | `mqtt_topic` | `deorbit` | What the robots' MQTT topics start with. |
 | `mqtt_discovery_prefix` | `homeassistant` | Where Home Assistant looks for new devices. Change it only if you changed it in Home Assistant. |
+| `mqtt_nogo_lines` | `false` | Whether zones cleaned from Home Assistant respect no-go lines. When `true`, a robot can't get to a zone that a line cuts off from its base. |
 | `host` | `0.0.0.0` | IPv4 address robots connect to. |
 | `port` | `3443` | Port robots connect to. Robots always use 3443. |
 | `cert` | `certs/server.crt` | The server's TLS certificate chain (PEM). |
@@ -172,9 +173,11 @@ page, with:
 
 The zones of your floor plans are the vacuum's rooms. Match them to your Home
 Assistant areas in the vacuum's settings, then clean an area with the **Clean
-area** action. Each zone is cleaned in the mode you gave it on the web page. The
-robot has to be on its base, and the zones you clean in one go must all be on
-one floor plan.
+area** action. Each zone is cleaned in the fan speed you set in Home Assistant,
+or in the mode you gave the zone on the web page if you haven't set one since
+the server started. No-go lines are ignored unless you set `mqtt_nogo_lines`.
+The robot has to be on its base, and the zones you clean in one go must all be
+on one floor plan.
 
 While a robot is offline, its entities are unavailable, except Connected. While
 the server is offline, all of them are. Anyone who can publish to the broker

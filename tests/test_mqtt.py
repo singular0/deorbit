@@ -645,18 +645,34 @@ class SegmentTests(RobotTestCase):
         self.plans()
         await self.segments(2)
         sent = await self.asked("clean_segments", json.dumps([HALL, KITCHEN, HALL]).encode())
+        # The floor plan has no-go lines, which are not minded unless the settings say so.
         self.assertEqual(sent, {
             "ability": "cleaning.start",
             "runs": [
                 {"settings": {"mode": "eco", "navigation_mode": "normal"},
-                 "map": {"rank_id": PLAN, "track_id": HALL, "nogo_enabled": True}},
+                 "map": {"rank_id": PLAN, "track_id": HALL, "nogo_enabled": False}},
                 {"settings": {"mode": "turbo", "navigation_mode": "normal"},
-                 "map": {"rank_id": PLAN, "track_id": KITCHEN, "nogo_enabled": True}},
+                 "map": {"rank_id": PLAN, "track_id": KITCHEN, "nogo_enabled": False}},
             ],
         })
 
-    async def test_zones_without_no_go_lines(self) -> None:
+    async def test_fan_speed_is_the_mode_of_zones(self) -> None:
         await self.start()
+        self.plans()
+        await self.segments(2)
+        self.broker.send(f"deorbit/{NODE}/fan_speed", b"max")
+        sent = await self.asked("clean_segments", json.dumps([HALL, KITCHEN]).encode())
+        self.assertEqual([run["settings"]["mode"] for run in sent["runs"]], ["max", "max"])
+
+    async def test_zones_minding_no_go_lines(self) -> None:
+        await self.start(mqtt_nogo_lines=True)
+        self.plans()
+        await self.segments(2)
+        sent = await self.asked("clean_segments", json.dumps([HALL, KITCHEN]).encode())
+        self.assertEqual([run["map"]["nogo_enabled"] for run in sent["runs"]], [True, True])
+
+    async def test_zones_without_no_go_lines(self) -> None:
+        await self.start(mqtt_nogo_lines=True)
         self.plans(second=True)
         await self.segments(3)
         sent = await self.asked("clean_segments", json.dumps([STUDY]).encode())
