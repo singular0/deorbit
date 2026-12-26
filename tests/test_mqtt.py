@@ -752,6 +752,41 @@ class AlertTests(RobotTestCase):
         self.store.add_event(self.ROBOT, "event", "robots.error_codes", {"code": "new", "severity": "error"})
         self.assertEqual(await self.published(f"deorbit/{NODE}/alert"), [{"event_type": "error", "code": "new"}])
 
+    def error(self, code: str) -> None:
+        self.store.add_event(self.ROBOT, "event", "robots.error_codes", {"code": code, "severity": "error"})
+
+    async def test_alert_of_a_robot_that_was_deleted_and_came_back(self) -> None:
+        # Its events are numbered from 1 again, below those that were looked at before.
+        await self.start(keys=self.registry())
+        for code in ("first", "second", "third"):
+            self.error(code)
+        await self.published(f"deorbit/{NODE}/alert", 3)
+        self.assertTrue(await self.server.delete(self.ROBOT))
+        await self.until(lambda: not any(NODE in topic for topic in self.broker.retained))
+        self.store.save_state(self.ROBOT, STATE)
+        await self.announced()
+        self.error("back")
+        self.assertEqual(self.store.last_event(), 1)
+        self.assertEqual((await self.published(f"deorbit/{NODE}/alert", 4))[-1], {"event_type": "error", "code": "back"})
+
+    async def test_alert_after_a_robot_was_deleted_while_alerts_were_published(self) -> None:
+        await self.start()
+        put, deleted = mqtt._put, []
+
+        async def deleting(client: object, topic: str, *args: object, **kwargs: object) -> None:
+            await put(client, topic, *args, **kwargs)
+            if topic.endswith("/alert") and not deleted:
+                deleted.append(self.store.delete(self.ROBOT))
+                self.store.save_state(self.ROBOT, STATE)
+
+        with mock.patch.object(mqtt, "_put", deleting):
+            self.error("first")
+            self.error("second")  # read from the log together with the first, and published after the deletion
+            await self.published(f"deorbit/{NODE}/alert", 2)
+        self.assertEqual(deleted, [True])
+        self.error("back")
+        self.assertEqual((await self.published(f"deorbit/{NODE}/alert", 3))[-1], {"event_type": "error", "code": "back"})
+
 
 class CleaningTests(unittest.TestCase):
     """``commands.cleaning``, the start of several runs that cleaning segments sends."""

@@ -205,6 +205,10 @@ class Mqtt:
         await asyncio.gather(*self._calls, return_exceptions=True)
 
     def _changed(self, robot: RobotId) -> None:
+        # The log gives the numbers of its last events again once those are deleted, as with a robot. What comes next
+        # is news all the same, so this follows the log down, within the write and so before anything is added.
+        with contextlib.suppress(StoreError):  # a file that cannot be read is told of by _tell
+            self._seen = min(self._seen, self._store.last_event())
         self._dirty.add(robot)
         self._wake.set()
 
@@ -430,8 +434,10 @@ class Mqtt:
         except StoreError as exc:
             log.error("Home Assistant: %s", exc)
             return
+        if rows:
+            # Before the first is published: while one is, a deletion may lower this, which is not to be undone.
+            self._seen = rows[-1]["id"]
         for row in rows:
-            self._seen = row["id"]
             told = _told(row)
             node = _node(RobotId(row["vendor"], row["serial"]))
             if told is not None and node in self._nodes:  # one that is not announced has no entity to tell
