@@ -19,6 +19,9 @@ logging.addLevelName(TRACE, "TRACE")
 # The values of ``log_level``, most quiet first, and the level each sets.
 LOG_LEVELS = {"error": logging.ERROR, "warning": logging.WARNING, "info": logging.INFO, "debug": logging.DEBUG, "trace": TRACE}
 
+# The most ``keep_events_days`` may be, a century: a date long before it is none that Python can count back to.
+_MAX_DAYS = 36500
+
 # How an error message describes the value a setting of each type expects.
 _EXPECTED = {Path: "a path", str: "a string", int: "an integer", float: "a number", bool: "true or false"}
 
@@ -63,6 +66,7 @@ class Config:
     port: int = 3443
     keys: Path | None = None  # robot public keys; None disables signature checks
     database: Path = Path("data/deorbit.db")  # SQLite file of each robot's last state, heartbeat time, events, maps and name
+    keep_events_days: int = 365  # older events are deleted, at startup and once a day; 0 keeps them all
     web: bool = True  # serve the web UI, which has no authentication
     web_host: str = "0.0.0.0"
     web_port: int = 8080
@@ -134,6 +138,8 @@ def load(path: Path) -> Config:
     config = Config(**settings)
     if config.log_level not in LOG_LEVELS:
         raise ConfigError(f"{path}: log_level must be one of {', '.join(LOG_LEVELS)}, not {config.log_level!r}")
+    if not 0 <= config.keep_events_days <= _MAX_DAYS:
+        raise ConfigError(f"{path}: keep_events_days must be from 0 to {_MAX_DAYS}, not {config.keep_events_days}")
     if config.timezone not in zoneinfo.available_timezones():
         raise ConfigError(f"{path}: timezone must be an IANA time zone name, not {config.timezone!r}")
     for name in ("mqtt_topic", "mqtt_discovery_prefix"):

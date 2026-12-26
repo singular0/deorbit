@@ -95,6 +95,7 @@ with a message that names it. Relative paths start at the folder that holds
 | `generate_certs` | `true` | Create a certificate authority and the server's certificate when `cert` and `key` are both missing. |
 | `keys` | empty | Folder of robots' public keys. Empty lets any robot in: see [Robot keys](#robot-keys). |
 | `database` | `data/deorbit.db` | The SQLite file holding everything the server keeps. Created if missing. |
+| `keep_events_days` | `365` | Days the history of each robot is kept. Older entries are deleted when the server starts and once a day. `0` keeps everything. Maps are not affected. |
 | `heartbeat_interval` | `30` | Seconds between heartbeats to a robot. A robot hangs up after 70 seconds of silence. |
 | `idle_timeout` | `150` | Seconds before a silent robot is dropped. |
 | `login_timeout` | `30` | Seconds a new connection has to log in. |

@@ -15,6 +15,9 @@ log = logging.getLogger(__name__)
 # How long a closing connection waits for the robot's TLS close_notify.
 _TLS_SHUTDOWN_TIMEOUT = 5.0
 
+# How often events that have become too old are deleted, in seconds. The first time is at startup.
+_PRUNE_INTERVAL = 24 * 60 * 60.0
+
 
 class Server:
     def __init__(self, config: Config) -> None:
@@ -29,6 +32,7 @@ class Server:
         # Every session until it has ended, with the task it runs in. One that a
         # newer login replaced is no longer in ``sessions`` and still in here.
         self._running: dict[Session, asyncio.Task] = {}
+        self._pruning: asyncio.Task | None = None
         if keys is None:
             log.warning("no robot keys configured: login signatures are NOT verified")
         else:
@@ -44,6 +48,8 @@ class Server:
         self._listener = socket.create_server((self.config.host, self.config.port))
         self._listener.setblocking(False)
         log.info("listening on %s:%d", self.config.host, self.port)
+        if self.config.keep_events_days:
+            self._pruning = asyncio.get_running_loop().create_task(self._prune())
 
     async def serve_forever(self) -> None:
         """Accept connections until cancelled. Call ``stop()`` afterwards."""
@@ -62,9 +68,10 @@ class Server:
     async def stop(self) -> None:
         if self._listener is not None:
             self._listener.close()
-        for task in self._connections:
+        tasks = [*self._connections] if self._pruning is None else [*self._connections, self._pruning]
+        for task in tasks:
             task.cancel()
-        await asyncio.gather(*self._connections, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
         self.store.close()
 
     def register(self, session: Session) -> None:
@@ -97,6 +104,14 @@ class Server:
             await asyncio.wait([task for _, task in ending])
         # Nothing was awaited since no session of the robot's was found, so none has begun.
         return self.store.delete(robot)
+
+    async def _prune(self) -> None:
+        """Delete the events older than ``keep_events_days``, now and every ``_PRUNE_INTERVAL`` from then on."""
+        days = self.config.keep_events_days
+        while True:
+            if deleted := self.store.delete_events(days):
+                log.info("deleted %d event(s) more than %d day(s) old", deleted, days)
+            await asyncio.sleep(_PRUNE_INTERVAL)
 
     async def _handle(self, sock: socket.socket, address: tuple[str, int]) -> None:
         # The handshake is driven by hand rather than through

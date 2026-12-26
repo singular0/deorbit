@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from deorbit.auth import RobotId
-from deorbit.store import _TABLES, Store, StoreError
+from deorbit.store import _TABLES, Store, StoreError, now
 
 ROBOT = RobotId("n", "board1")
 OTHER = RobotId("n", "board2")
@@ -424,6 +424,38 @@ class StoreTests(unittest.TestCase):
         # And a read is no write.
         store.robots(), store.events(ROBOT, 5), store.alerts(0)
         self.assertEqual(told, [ROBOT])
+
+    def aged(self, robot: RobotId, kind: str, days: float) -> None:
+        """Add an event as if it had been recorded that many days ago."""
+        with mock.patch("deorbit.store.now", return_value=now(timedelta(days=days))):
+            self.store.add_event(robot, kind)
+
+    def test_old_events_are_deleted(self) -> None:
+        self.store = self.open()
+        self.aged(ROBOT, "oldest", 400)
+        self.aged(OTHER, "old", 30.01)
+        self.aged(ROBOT, "young", 29.99)
+        self.store.add_event(OTHER, "new")
+        self.store.save_map(ROBOT, MAP)
+        told = []
+        self.store.watch(told.append)
+        self.assertEqual(self.store.delete_events(30), 2)
+        self.assertEqual([row["kind"] for row in self.logged()], ["young", "new"])
+        self.assertCountEqual(told, [ROBOT, OTHER])
+        self.assertEqual(len(self.maps()), 1)
+        self.assertEqual(self.store.delete_events(30), 0)
+        self.assertEqual(len(told), 2)
+
+    def test_old_events_that_cannot_be_deleted(self) -> None:
+        self.store = self.open()
+        self.aged(ROBOT, "old", 31)
+        with contextlib.closing(sqlite3.connect(self.path)) as db:
+            db.execute("CREATE TRIGGER refuse BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'refused'); END")
+            db.commit()
+        with self.assertLogs("deorbit.store", "ERROR") as logs:
+            self.assertEqual(self.store.delete_events(30), 0)
+        self.assertIn("old events not deleted from the database: refused", logs.output[0])
+        self.assertEqual([row["kind"] for row in self.logged()], ["old"])
 
     def test_event_that_cannot_be_stored(self) -> None:
         store = self.open()

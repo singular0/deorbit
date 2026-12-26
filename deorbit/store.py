@@ -4,7 +4,7 @@ import json
 import logging
 import sqlite3
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .auth import RobotId
@@ -105,7 +105,7 @@ CREATE TABLE IF NOT EXISTS robots (
     CONSTRAINT state_json_is_json CHECK (json_valid(state_json))
 )
 """,
-    # The event log: a row is added for each thing a robot did, and never changed.
+    # The event log: a row is added for each thing a robot did, never changed, and deleted once it is old enough.
     """
 CREATE TABLE IF NOT EXISTS events (
     id        INTEGER PRIMARY KEY,  -- counts up, so it orders events of the same millisecond
@@ -201,9 +201,9 @@ class StoreError(Exception):
     """The database cannot be opened, or cannot be read."""
 
 
-def now() -> str:
-    """UTC as ISO 8601 text, which sorts by time and which SQLite's date functions read."""
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+def now(ago: timedelta = timedelta()) -> str:
+    """UTC, or what it was that long ago, as ISO 8601 text, which sorts by time and which SQLite's date functions read."""
+    return (datetime.now(timezone.utc) - ago).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def _json(value: object) -> str:
@@ -217,8 +217,8 @@ class Store:
         db = None
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            # Autocommit: every write is a single statement, but for ``delete`` and
-            # those that go through ``_change``, which begin a transaction themselves.
+            # Autocommit: every write is a single statement, but for ``delete``, ``delete_events``
+            # and those that go through ``_change``, which begin a transaction themselves.
             db = sqlite3.connect(path, timeout=_BUSY_TIMEOUT, isolation_level=None)
             # What is deleted is written over with zeros, so a robot that was
             # deleted is gone from the file and not only from its tables.
@@ -260,6 +260,22 @@ class Store:
             "INSERT INTO events (at, vendor, serial, kind, service, body_json) VALUES (?, ?, ?, ?, ?, ?)",
             (now(), robot.vendor, robot.serial, kind, service, None if body is None else _json(body)),
         )
+
+    def delete_events(self, days: int) -> int:
+        """Delete the events of every robot that are more than ``days`` days old, and say how many there were: 0 too when that fails, which is logged."""
+        before = (now(timedelta(days=days)),)
+        robots: list[RobotId] = []
+        try:
+            with self._db:  # as in ``delete``: commits the transaction begun in it, or rolls it back
+                self._db.execute("BEGIN IMMEDIATE")
+                robots = [RobotId(*row) for row in self._db.execute("SELECT DISTINCT vendor, serial FROM events WHERE at < ?", before)]
+                return self._db.execute("DELETE FROM events WHERE at < ?", before).rowcount
+        except sqlite3.Error as exc:
+            log.error("old events not deleted from the database: %s", exc)
+            return 0
+        finally:
+            for robot in robots:
+                self._touched(robot)
 
     def save_map(self, robot: RobotId, body: dict) -> bool:
         """Add the body of the ``maps.create`` the robot just sent, and say whether the file now holds it."""

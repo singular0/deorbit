@@ -24,6 +24,10 @@ keys:
 # file and its directory are created when missing.
 database: data/deorbit.db
 
+# Days that events are kept: older ones are deleted when the server starts and
+# once a day. 0 keeps them all. Maps are never deleted by age.
+keep_events_days: 365
+
 # Web page listing the robots in `database`, each with its events and maps, at
 # http://<this machine>:8080. It has no login: anyone who can reach the address
 # sees every robot and can send it commands. Set `web_host` to 127.0.0.1 to keep

@@ -20,10 +20,12 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from deorbit import certs
+from deorbit import server as server_module
 from deorbit.auth import RobotId
 from deorbit.config import TRACE, Config
 from deorbit.server import Server
 from deorbit.session import Session
+from deorbit.store import Store, now
 
 HEARTBEAT = b"\x06"
 CLOSE = b"\x00"
@@ -604,6 +606,48 @@ class EventLogTests(ServerTestCase):
             await self.gone()
         self.assertEqual(len(logs.output), 2)
         self.assertIn("[n/board1] not saved to the database: no such table: events", logs.output[0])
+
+
+class PruneTests(ServerTestCase):
+    """The events that are too old are deleted, at startup and from time to time."""
+
+    def aged(self, store: Store, days: float) -> None:
+        with mock.patch("deorbit.store.now", return_value=now(timedelta(days=days))):
+            store.add_event(self.ROBOT, "old")
+
+    def database(self) -> Path:
+        """A file that holds an event of two years ago and one of now."""
+        path = self.dir / "db" / f"{self.id()}.db"
+        store = Store(path)
+        self.aged(store, 730)
+        store.add_event(self.ROBOT, "new")
+        store.close()
+        return path
+
+    def kinds(self) -> list[str]:
+        return [event["kind"] for event in self.server.store.events(self.ROBOT, 10)]
+
+    async def until_pruned(self) -> None:
+        async with asyncio.timeout(5):
+            while "old" in self.kinds():
+                await asyncio.sleep(0.01)
+
+    async def test_at_startup_and_again(self) -> None:
+        path = self.database()
+        with mock.patch.object(server_module, "_PRUNE_INTERVAL", 0.05), self.assertLogs("deorbit.server", "INFO") as logs:
+            await self.start(database=path)
+            await self.until_pruned()
+            self.aged(self.server.store, 366)
+            await self.until_pruned()
+        self.assertEqual(self.kinds(), ["new"])
+        # Said only when there were any.
+        said = [line for line in logs.output if "deleted" in line]
+        self.assertEqual(said, ["INFO:deorbit.server:deleted 1 event(s) more than 365 day(s) old"] * 2)
+
+    async def test_all_are_kept(self) -> None:
+        await self.start(database=self.database(), keep_events_days=0)
+        await self.login()  # by when a task begun at startup has run
+        self.assertEqual(self.kinds(), ["login", "new", "old"])
 
 
 class ConsoleTests(ServerTestCase):

@@ -54,6 +54,7 @@ class LoadTests(ConfigTestCase):
             "generate_certs: false\n"
             "keys: robots\n"
             "database: var/robots.db\n"
+            "keep_events_days: 30\n"
             "web: false\n"
             "web_host: 127.0.0.1\n"
             "web_port: 8000\n"
@@ -83,6 +84,7 @@ class LoadTests(ConfigTestCase):
                 port=4000,
                 keys=self.dir / "robots",
                 database=self.dir / "var/robots.db",
+                keep_events_days=30,
                 web=False,
                 web_host="127.0.0.1",
                 web_port=8000,
@@ -127,6 +129,9 @@ class LoadTests(ConfigTestCase):
             "keys: 5": "keys must be a path",
             "heartbeat_interval: fast": "heartbeat_interval must be a number",
             "heartbeat_interval: true": "heartbeat_interval must be a number",
+            "keep_events_days: 1.5": "keep_events_days must be an integer",
+            "keep_events_days: -1": "keep_events_days must be from 0 to 36500, not -1",
+            "keep_events_days: 36501": "keep_events_days must be from 0 to 36500, not 36501",
             "timezone: Mars/Olympus": "timezone must be an IANA time zone name",
             "mqtt_password: 1234": "mqtt_password must be a string",
             "mqtt_topic: deorbit/+": "mqtt_topic must be MQTT topic levels without wildcards, not 'deorbit/+'",
