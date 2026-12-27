@@ -1021,7 +1021,7 @@ class EventTests(WebTestCase):
         await self.start()
         self.log(2, self.OTHER)
         answer = await self.api(self.BOARD1)
-        self.assertEqual(set(answer), {"now", "version", "home_assistant", "robot", "events", "more", "maps", "more_maps",
+        self.assertEqual(set(answer), {"now", "version", "home_assistant", "diagnostics", "robot", "events", "more", "maps", "more_maps",
                                        "floorplans", "floorplan_maps", "tracks", "map_names", "logs", "more_logs"})
         self.assertEqual((answer["events"], answer["more"], answer["tracks"], answer["map_names"]), ([], False, [], []))
 
@@ -1963,6 +1963,9 @@ class QueryTests(WebTestCase):
 
     BOARD1 = "/api/ask?vendor=n&serial=board1"
 
+    async def start(self, **overrides: object) -> Web:
+        return await super().start(**{"diagnostics": True, **overrides})
+
     async def test_each_ability_is_asked_with_nothing_else(self) -> None:
         await self.start()
         robot, _ = await self.login()
@@ -2008,6 +2011,39 @@ class QueryTests(WebTestCase):
         _, _, script = await self.fetch("/app.js")
         listed = re.search(r"^const QUERIES = \[\n(.*?)^\];", script.decode(), re.M | re.S)[1]
         self.assertEqual(tuple(re.findall(r"^  \['([\w.]+)', ", listed, re.M)), QUERIES)
+
+
+class DiagnosticsTests(WebTestCase):
+    """The ``diagnostics`` setting, without which there is nothing of the Logs and Debug tabs."""
+
+    BOARD1 = "vendor=n&serial=board1"
+
+    async def test_off_by_default(self) -> None:
+        await self.start(public_address="127.0.0.1")
+        robot, _ = await self.login()
+        self.server.store.save_state(self.ROBOT, STATE)
+        off = (404, {"error": "the diagnostics setting of the server is off"})
+        for target in (f"/api/ask?{self.BOARD1}&ability=state.show", f"/api/log_delete?{self.BOARD1}&all=1",
+                       f"/api/logs?{self.BOARD1}&from=2026-10-01&to=2026-10-06&type=all"):
+            with self.subTest(target):
+                self.assertEqual(await self.command(target), off)
+        status, headers, body = await self.fetch(f"/api/log?{self.BOARD1}&log_id=x")
+        self.assertEqual((status, self.read(headers, body)), off)
+        # None of those reached the robot: the first thing it is sent is this one, which needs no setting.
+        request, _ = await self.answered(robot, f"/api/settings?{self.BOARD1}&action=ota_updates", {"code": 200, "body": {}})
+        self.assertEqual(request["body"], {"ability": "settings.ota_updates"})
+
+    async def test_page_is_told(self) -> None:
+        await self.start()
+        self.server.store.save_state(self.ROBOT, STATE)
+        listed = {"log_id": "x", "path": "/a", "type": "robot", "modified": None, "size": 3, "error": None}
+        self.assertTrue(self.server.store.add_logs(self.ROBOT, [listed]))
+        for on in (False, True):
+            with self.subTest(on):
+                # On the same database: the files from before the setting was turned off are kept, and not listed.
+                await self.start(diagnostics=on)
+                answer = await self.api(f"/api/robot?{self.BOARD1}")
+                self.assertEqual((answer["diagnostics"], len(answer["logs"])), (on, int(on)))
 
 
 class FloorplanTests(WebTestCase):
@@ -2980,7 +3016,7 @@ class LogTests(WebTestCase):
     OTHER = {"path": "/var/log/messages", "last_mtime": "2026-10-05", "size": 3, "type": "system"}
 
     async def start(self, **overrides: object) -> Web:
-        web = await super().start(**{"public_address": "127.0.0.1", **overrides})
+        web = await super().start(**{"public_address": "127.0.0.1", "diagnostics": True, **overrides})
         self.server.store.save_state(self.ROBOT, STATE)
         return web
 

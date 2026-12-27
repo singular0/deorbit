@@ -4678,6 +4678,14 @@ const TABS = [
   ['debug', 'Debug', (mine, { robot }) => rawPanel(mine, robot)],
 ];
 
+// Those that are there only while the server's `diagnostics` setting is on.
+const DIAGNOSTIC_TABS = new Set(['logs', 'debug']);
+
+/** The tabs that the robot's page has, going by the server's last answer. */
+function tabsOf(mine) {
+  return TABS.filter(([name]) => mine.body.diagnostics || !DIAGNOSTIC_TABS.has(name));
+}
+
 // The keys that move along the tabs, each with where it goes from the tab at `at` of `count`.
 const TAB_KEYS = new Map([
   ['ArrowLeft', (at, count) => (at + count - 1) % count],
@@ -4701,7 +4709,8 @@ function choose(mine, name) {
  * arrow keys, Home and End move along them, showing the tab they move to.
  */
 function tabList(mine) {
-  const at = TABS.findIndex(([name]) => name === mine.tab);
+  const tabs = tabsOf(mine);
+  const at = tabs.findIndex(([name]) => name === mine.tab);
   return h('div', {
     class: 'tabs',
     role: 'tablist',
@@ -4711,9 +4720,9 @@ function tabList(mine) {
       // With a modifier, an arrow is the browser's own: back and forward, among others.
       if (!to || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       event.preventDefault();
-      choose(mine, TABS[to(at, TABS.length)][0]);
+      choose(mine, tabs[to(at, tabs.length)][0]);
     },
-  }, TABS.map(([name, label]) => h('button', {
+  }, tabs.map(([name, label]) => h('button', {
     class: 'tab',
     type: 'button',
     role: 'tab',
@@ -4839,7 +4848,7 @@ function drawRobot(mine) {
   if (mine !== view || !body) return;
   const data = [
     body.robot, body.events, body.more, body.maps, body.more_maps, body.floorplans, body.floorplan_maps, body.tracks,
-    body.map_names, body.logs, body.more_logs, mine.logs, mine.tab, mine.naming, mine.mapNaming, mine.mapDeleting, mine.command, mine.accepted, mine.start,
+    body.map_names, body.logs, body.more_logs, body.diagnostics, mine.logs, mine.tab, mine.naming, mine.mapNaming, mine.mapDeleting, mine.command, mine.accepted, mine.start,
     mine.schedule, mine.settings, mine.query, mine.floors, mine.tracks, mine.deleting,
     // For the colours of the zones beside the pictures of floor plans.
     scheme(),
@@ -4907,6 +4916,8 @@ function show(mine, status, body) {
     if (mine.robot) {
       mine.body = body;
       document.title = `${nameOf(body.robot)} · deorbit`;
+      // The server may have been started again without the diagnostics while one of their tabs was shown.
+      if (!tabsOf(mine).some(([name]) => name === mine.tab)) mine.tab = TABS[0][0];
       // A map deleted from another page is no more on this one.
       forgetMaps(mine);
       // What was being drawn on a floor plan that is one no more, of that map, has nothing to be drawn on.

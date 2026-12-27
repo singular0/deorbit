@@ -38,6 +38,11 @@ web: true
 web_host: 0.0.0.0         # IPv4 address the web UI listens on
 web_port: 8080
 
+# Show the Logs and Debug tabs on a robot's page, for looking into a problem:
+# they get the robot's own log files, and show its raw data and ask it for more.
+# Turning this off again keeps the log files that robots have already sent.
+diagnostics: false
+
 # Host or IP that robots on your network reach this server at. The web UI's
 # "Bind a robot" shows it and writes it into a robot's hosts file for
 # orbital.deorbit, and robots are told to upload their log files to it. Left

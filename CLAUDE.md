@@ -196,6 +196,11 @@ The robot protocol is not HTTP: a persistent TLS connection carrying frames of a
 - `_SETTERS` checks each value: exactly the setter's fields, all of them. A `language` is any non-empty text; the robot matches it against `available_languages`.
 - A real robot gave language `en` without `gender`, among `en`, `en-gb`, `de`, `es`, `fr-ca`, `fr-fr`, `it`, `ja`, `nl`, `pt-pt`, `sv`, `zh-hans`, `zh-hant`; `{"force_floorplan":false}`; `{"auto":true}`; and a 503 internal error to `settings.sounds` and `settings.set_sounds`.
 
+### Diagnostics (`diagnostics`, `_DIAGNOSTICS` in `web.py`)
+
+- A setting, off by default (user), for "advanced diagnostic features such as debug and logs tabs": which others count is open, and only those two tabs do. Events stay, being the features table's History.
+- Off, the page has no Logs or Debug tab (`tabsOf`) and the endpoints of `_DIAGNOSTICS` answer 404, whatever the method. Log files already received are kept, not listed, and still go with the robot when it is deleted. A robot's `PUT` needs no check: it takes a URL, which only `/api/logs` leads to.
+
 ### Asking a robot of itself (`commands.question`, `Web._ask`)
 
 - For the Debug tab (user). `QUERIES` is a fixed list of abilities that take nothing and only read. No free-form command (mine, agreed by the user): `settings.factory_reset` and `utilities.switch_env` would be a typo away.
@@ -273,7 +278,7 @@ The robot protocol is not HTTP: a persistent TLS connection carrying frames of a
 - Colour scheme: Light, Dark, Auto (default) at the top right, kept in `localStorage` as `deorbit-theme`. `theme.js`, the one classic head script, sets `data-scheme` before first paint; the stylesheet is dark on `:root`, light on `[data-scheme="light"]`. Map canvases repaint in the other `PALETTES` on change.
 - The bar: the name (link to the list), All robots after it with no arrow on every page but the list, the server's live indicator, the Home Assistant indicator (only with MQTT set; green without the beat when connected, red after a failed try), the scheme switch last.
 - The list: a card per robot with the name alone, an arrow to its page, and its pills; Bind a robot in the heading, disabled without WebUSB.
-- A robot's page: a top block of the name (with Info, Rename, Delete as icons alone at its right), the pills and the commands, then the tabs: Activity (Last run alone), Schedule, Maps, Settings, Events, Logs (added with the log files, its place mine), Debug (user: one panel, Raw data, a button for the last state, shown first, and one per question to the robot, over what the pressed one gave: the state whole with when it was received, or the answer with its code and time taken; Copy). The tab is not in the address. No explanations over tables.
+- A robot's page: a top block of the name (with Info, Rename, Delete as icons alone at its right), the pills and the commands, then the tabs: Activity (Last run alone), Schedule, Maps, Settings, Events, Logs (added with the log files, its place mine), Debug (user: one panel, Raw data, a button for the last state, shown first, and one per question to the robot, over what the pressed one gave: the state whole with when it was received, or the answer with its code and time taken; Copy). Logs and Debug are there only with `diagnostics` on. The tab is not in the address. No explanations over tables.
 - A robot is called by its name, else its serial; the address stays vendor and serial. Info opens the Robot popover: vendor, model (`D10 (N212)`), serial (the robot's own), board serial (in capitals), firmware (the login's, else the last one kept), base type, and the cleaning centre's facts only for `base_type` `cleaning_center`.
 - Pills, in order, on the card and the top block: presence (Offline with when last heard; on the robot page a button opening the Connection popover), state (tone and icon per state in `STATES`/`ACTIONS`, the action after a line unless `invalid`), one per error (yellow Warning for severity `warning`, red Error otherwise, the code after a line), Docked, the cleaning centre's (only for `cleaning_center`; a bag status of the text `"NULL"` is none), battery ("Battery: 90%", yellow from 40%, red from 15%, charging or quick boost after a line).
 - Last run: when the run started and whether on the base, then the `AUTONOMY` steps reached in time order; steps at -1 are not shown.
@@ -325,7 +330,7 @@ What `web.py` answers besides `static/`, all JSON. The README does not mention i
 | `/api/log?vendor=V&serial=S&log_id=L` | the log file itself, as an attachment, or 404 |
 | `/api/setup` | `address` (`public_address`, empty for none) and `ca` (text of `ca.crt` or `null`) |
 
-`/api/robots` and `/api/robot` also give `now`, `version`, and `home_assistant`: `null` without `mqtt_host`, else `connected` and `error`.
+`/api/robots` and `/api/robot` also give `now`, `version`, and `home_assistant`: `null` without `mqtt_host`, else `connected` and `error`. `/api/robot` gives `diagnostics` too: with it `false`, `logs` is empty and `/api/ask`, `/api/logs`, `/api/log` and `/api/log_delete` are 404.
 
 A robot is its `robots` columns, its `name` or `null`, what `info.robot` gave (`robot_serial`, `firmware`) with the `model` and `model_code` read from it, each `null` when not known, the fields below, and `session`: `null` or `address`, `firmware`, `since`. Booleans are 1/0, objects and arrays JSON text, a missing field `null`.
 

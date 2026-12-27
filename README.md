@@ -57,7 +57,7 @@ reports is stored in a database on your machine.
 | Notifications | 🟡 | Shown in the history only; nothing goes to a phone or by e-mail. |
 | Name robots and maps | ✅ | Names are kept on the server only. |
 | Delete a robot and all its data | ✅ | |
-| Download the robot's own log files | ✅ | |
+| Download the robot's own log files | ✅ | Off by default: turn on `diagnostics` in [Settings](#settings). |
 | Robot settings | 🟡 | No sounds or factory reset. |
 | Find the robot by sound | ✅ | |
 | Firmware updates | ❌ | Firmware updates will not be supported. |
@@ -82,6 +82,7 @@ with a message that names it. Relative paths start at the folder that holds
 | `web` | `true` | Serve the web page. |
 | `web_host` | `0.0.0.0` | IPv4 address the web page listens on. |
 | `web_port` | `8080` | Port of the web page. |
+| `diagnostics` | `false` | Show the Logs and Debug tabs on a robot's page, for looking into a problem: the robot's own log files and its raw data. |
 | `mqtt_host` | empty | Address of the MQTT broker Home Assistant uses: see [Home Assistant](#home-assistant). Empty turns Home Assistant off. |
 | `mqtt_port` | `1883` | Port of the MQTT broker. |
 | `mqtt_username` | empty | User name for the broker. Empty connects without logging in. |

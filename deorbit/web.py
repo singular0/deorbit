@@ -79,6 +79,9 @@ _MAX_ID = 2**63 - 1
 # The most characters the name given to a robot, or to a map, may have.
 _MAX_NAME = 64
 
+# What only the Logs and Debug tabs ask for, which are there with the ``diagnostics`` setting on.
+_DIAGNOSTICS = frozenset({"/api/ask", "/api/logs", "/api/log", "/api/log_delete"})
+
 # What the path of a URL that a robot is given for a log file starts with. The rest is the secret that lets it send one there.
 _UPLOADS = "/logs/"
 # How much of a log file is read at once to be sent to a browser.
@@ -346,6 +349,8 @@ class Web:
             if method != "PUT":
                 return _refusal(405, "Allow: PUT\r\n")
             return await self._receive(path.removeprefix(_UPLOADS), _headers(head), reader, writer)
+        if path in _DIAGNOSTICS and not self._config.diagnostics:
+            return _response(404, _JSON, _json({"error": "the diagnostics setting of the server is off"}), bodiless=method == "HEAD")
         try:
             if path in self._posts:
                 if method != "POST":
@@ -401,12 +406,13 @@ class Web:
             # One more of each than was asked for tells whether there are older ones.
             events = self._store.events(robot, limits["events"] + 1)
             maps = self._store.maps(robot, limits["maps"] + 1)
-            logs = self._uploads.listed(robot, limits["logs"] + 1)
+            logs = self._uploads.listed(robot, limits["logs"] + 1) if self._config.diagnostics else []
             listed, older = maps[: limits["maps"]], len(maps) > limits["maps"]
             answer = {
                 "now": now(),
                 "version": self._version,
                 "home_assistant": self._home_assistant(),
+                "diagnostics": self._config.diagnostics,
                 "robot": self._robot(row),
                 "events": events[: limits["events"]],
                 "more": len(events) > limits["events"],

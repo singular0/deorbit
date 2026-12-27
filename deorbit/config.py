@@ -70,6 +70,7 @@ class Config:
     web: bool = True  # serve the web UI, which has no authentication
     web_host: str = "0.0.0.0"
     web_port: int = 8080
+    diagnostics: bool = False  # offer in the web UI what looks into a robot: its raw data and its own log files
     # Host or IP that robots on the network reach this server at. The web UI's
     # "Bind a robot" writes it into a robot's hosts file for orbital.deorbit, and the
     # URLs a robot uploads its log files to start with it. Empty: `main` looks for one
