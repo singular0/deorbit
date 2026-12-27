@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 import aiomqtt
 
-from .auth import RobotId
+from .auth import RobotId, model
 from .commands import COMMANDS, MODES, cleaning
 from .session import Session, describe
 from .store import StoreError
@@ -392,12 +392,18 @@ class Mqtt:
         device = {
             "identifiers": [f"deorbit_{node}"],
             "name": row["name"] or robot.serial,  # as the web UI calls it
-            "serial_number": robot.serial,
+            # The one its owner knows, where the robot has told it.
+            "serial_number": row["robot_serial"] or robot.serial,
         }
         if robot.vendor in _MAKERS:
             device["manufacturer"] = _MAKERS[robot.vendor]
-        if robot in self._firmware:
-            device["sw_version"] = self._firmware[robot]
+        # Home Assistant shows them as the model and the model ID.
+        for key, value in zip(("model", "model_id"), model(row["robot_serial"])):
+            if value is not None:
+                device[key] = value
+        # That of a robot which has not connected since the server started is the one it gave before.
+        if firmware := self._firmware.get(robot) or row["firmware"]:
+            device["sw_version"] = firmware
         return {"device": device, "origin": _ORIGIN, "components": components}
 
     def _segments(self, robot: RobotId) -> dict[str, str]:

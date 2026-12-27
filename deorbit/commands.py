@@ -246,9 +246,9 @@ def floorplan(action: str, rank_uuid: str, old_rank_uuid: str, uploaded: str | N
 
     A floor plan has the map's ``rank_uuid``, its two binaries and where the
     base was, each checked and nothing else of the map passed on: section 6.3
-    of the spec has a robot refuse a base with a field too many. It says it was
-    made when the map's run ended, which is what a robot sends when it promotes
-    a map by itself (section 7.3), and which it keeps as the floor plan's end.
+    of the spec has a robot refuse a base with a field too many. Its
+    ``date_created`` is when the map's run ended. The spec asks only for a valid
+    UTC timestamp there, so that it is this one is a choice of this server.
     """
     if action == "demote":
         return "maps.demote_floorplan", {"rank_uuid": _uuid(rank_uuid, "rank_uuid")}
@@ -275,7 +275,7 @@ def floorplan(action: str, rank_uuid: str, old_rank_uuid: str, uploaded: str | N
     }
     if action == "update":
         return "maps.update_floorplan", plan
-    # Without a no-go map and with no zones, which is how a robot promotes a map by itself (section 7.3).
+    # Without a no-go map and with no zones, which is how a robot promotes a map by itself (section 6.3).
     return "maps.promote_floorplan", {**plan, "nogo_track": None, "cleaning_tracks": []}
 
 
@@ -285,25 +285,24 @@ def floorplan(action: str, rank_uuid: str, old_rank_uuid: str, uploaded: str | N
 # no-go lines, as ``maps.promote_floorplan`` has one ``nogo_track``, and a zone
 # is a cleaning track with a name and a cleaning mode.
 #
-# Section 6.3.1 of the spec gives the file such a binary is, read off the
-# robot's own loader: a binary PGM of two bytes to a cell, little-endian, with
-# a maxval of 65535, compressed with zlib; as large as the floor plan, and
-# placed against its ``real_binary``, whose header it has as it is but for the
-# maxval, so that a cell of it is the cell of the floor plan's maps that the
-# page shows, the two being of one size and lined up cell for cell. A marked
-# cell holds 1024, which is the value the robot's zone loader turns into a
-# cell of the zone; every other is 0. An 8-bit file of a byte to a cell fails
-# the reader's maxval check instead, and the run dies with pm_load_fail —
-# which is how this was found: a zone of 255 in an 8-bit file, under the
-# header of the ``rank_binary``, made a real robot (firmware 1.7.0) fail to
-# load it. A zone is a polygon whose corners are where cells meet, from 0 to
+# Section 6.3.1 of the spec gives the file such a binary is: a binary PGM of
+# two bytes to a cell, little-endian, with a maxval of 65535, compressed with
+# zlib; as large as the floor plan, and placed against its ``real_binary``,
+# whose header it has as it is but for the maxval, so that a cell of it is the
+# cell of the floor plan's maps that the page shows, the two being of one size
+# and lined up cell for cell. A marked cell holds 1024, which the spec gives
+# for a zone and only suggests for no-go lines; every other is 0. A robot
+# accepts an 8-bit file of a byte to a cell too, and then fails the run with
+# pm_load_fail, as a real one (firmware 1.7.0) did with a zone of 255 in such
+# a file, under the header of the ``rank_binary``. A zone is a polygon whose corners are where cells meet, from 0 to
 # the width and the height of the map, and it is every cell it covers any part
 # of, so a rectangle of cells is the polygon of their outer corners. The
 # polygon has to be simple: no corner twice, and no two sides that cross or
-# touch but where one ends and the next begins. That makes it one area, as the
-# robot takes a zone to be (section 6.3.1), and the cells it covers any part
-# of are then one area too, each joined to another by a side, however thin
-# the polygon is. A line goes from cell to cell without a corner that a
+# touch but where one ends and the next begins. That makes it one area, and the
+# cells it covers any part of are then one area too, each joined to another by
+# a side, however thin the polygon is. The spec says only that a zone needs
+# usable cells of cleanable floor inside it (section 6.3.1), and nothing of a
+# zone of several areas, so none is sent. A line goes from cell to cell without a corner that a
 # diagonal step could pass through. These are this server's choices, and so
 # are the limits below.
 ZONE_NAME_MAX = 32  # the most characters a zone's name may have
@@ -312,7 +311,7 @@ ZONE_NAME_MAX = 32  # the most characters a zone's name may have
 ZONES_MAX = 6
 CORNERS_MAX = 100  # the most corners a zone may have
 LINES_MAX = 100  # the most no-go lines a floor plan may have
-_MARKED = 1024  # the value of a marked cell, as the robot's zone loader reads it
+_MARKED = 1024  # the value of a marked cell, as section 6.3.1 of the spec gives it for a zone
 _MARKED_BYTES = _MARKED.to_bytes(2, "little")
 _MAXVAL = b"65535"  # the maxval of a track's file of two bytes to a cell
 _HEADER_MAX = 4096  # how much of a floor plan's binary is inflated to read its header

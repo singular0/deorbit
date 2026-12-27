@@ -278,10 +278,11 @@ class StoreTests(unittest.TestCase):
         rows = self.rows()
         whole = {robot: row.pop("state_json") for robot, row in rows.items()}
         # Ordered by serial, each with its other columns and the fields of its state, which a robot without one lacks.
-        # Neither was given a name.
+        # Neither was given a name, or has said what it is.
+        unknown = {"name": None, "robot_serial": None, "firmware": None}
         board1, board2 = store.robots()
-        self.assertEqual(board1, {**rows[ROBOT], "name": None, **NO_FIELDS})
-        self.assertEqual(board2, {**rows[OTHER], "name": None, **STATE_FIELDS})
+        self.assertEqual(board1, {**rows[ROBOT], **unknown, **NO_FIELDS})
+        self.assertEqual(board2, {**rows[OTHER], **unknown, **STATE_FIELDS})
         # One robot is given the same way, with the whole state as well.
         self.assertEqual(store.robot(ROBOT), {**board1, "state_json": None})
         self.assertEqual(store.robot(OTHER), {**board2, "state_json": whole[OTHER]})
@@ -914,18 +915,36 @@ class StoreTests(unittest.TestCase):
             store.add_event(robot, "request", "robots.notify", {"message_code": "bin_full"})
             store.save_map(robot, MAP)
             store.save_name(robot, "Rosie")
+            store.save_identity(robot, "XXXXN2AB12XXXXXXX", "1.7.0")
             store.save_map_name(robot, store.maps(robot, 1)[0]["id"], "Hall")
             store.save_floorplan(robot, MAP["rank_uuid"], 1)
             store.save_track(robot, MAP["rank_uuid"], "zone", "cleaning", "Kitchen", "eco", [1, 2, 3, 4])
 
+    def identities(self) -> list[tuple]:
+        with contextlib.closing(sqlite3.connect(self.path)) as db:
+            return db.execute("SELECT vendor, serial, robot_serial, firmware FROM identities ORDER BY vendor, serial").fetchall()
+
     def held(self) -> tuple:
         """All that the file holds, table by table."""
-        return self.rows(), self.logged(), self.maps(), self.names(), self.called(), self.plans(), self.tracked()
+        return (self.rows(), self.logged(), self.maps(), self.names(), self.called(), self.plans(), self.tracked(),
+                self.identities())
+
+    def test_identity_is_read_with_the_robot(self) -> None:
+        store = self.open()
+        # Known before the robot has a row, which it is given with its first state or heartbeat.
+        self.assertTrue(store.save_identity(ROBOT, "first", None))
+        self.assertIsNone(store.robot(ROBOT))
+        store.save_heartbeat(ROBOT)
+        store.save_heartbeat(OTHER)
+        self.assertTrue(store.save_identity(ROBOT, "second", "1.7.0"))
+        read = {row["serial"]: (row["robot_serial"], row["firmware"]) for row in store.robots()}
+        self.assertEqual(read, {ROBOT.serial: ("second", "1.7.0"), OTHER.serial: (None, None)})
+        self.assertEqual(store.robot(ROBOT)["robot_serial"], "second")
 
     def test_robot_is_deleted_from_every_table(self) -> None:
         store = self.open()
         self.fill(store)
-        rows, logged, maps, names, called, plans, tracked = self.held()
+        rows, logged, maps, names, called, plans, tracked, identities = self.held()
         self.assertTrue(store.delete(ROBOT))
         # The other robot has all it had, and this one nothing.
         self.assertEqual(self.held(), (
@@ -936,8 +955,9 @@ class StoreTests(unittest.TestCase):
             [("n", "board2", 2, "Hall")],
             [("n", "board2", MAP["rank_uuid"], 1)],
             [("n", "board2", "zone", MAP["rank_uuid"], "cleaning", "Kitchen", "eco", "[1,2,3,4]")],
+            [("n", "board2", "XXXXN2AB12XXXXXXX", "1.7.0")],
         ))
-        self.assertEqual([len(found) for found in self.held()], [1, 2, 1, 1, 1, 1, 1])
+        self.assertEqual([len(found) for found in self.held()], [1, 2, 1, 1, 1, 1, 1, 1])
         self.assertIsNone(store.robot(ROBOT))
         self.assertEqual((store.events(ROBOT, 10), store.maps(ROBOT, 10), store.map_names(ROBOT), store.floorplans(ROBOT),
                           store.tracks(ROBOT)), ([], [], [], [], []))
@@ -959,10 +979,11 @@ class StoreTests(unittest.TestCase):
         store.add_event(gone, "request", "robots.notify", {"message_code": "event-of-the-deleted"})
         store.save_map(gone, {"map": {"rank_binary": "map-of-the-deleted" * 5000}})
         store.save_name(gone, "name-of-the-deleted")
+        store.save_identity(gone, "identity-of-the-deleted", None)
         store.save_map_name(gone, store.maps(gone, 1)[0]["id"], "label-of-the-deleted")
         store.save_floorplan(gone, "plan-of-the-deleted", 1)
         store.save_track(gone, "plan-of-the-deleted", "track-of-the-deleted", "cleaning", "zone-of-the-deleted", "eco", [])
-        for what in (b"serial", b"state", b"event", b"map", b"name", b"label", b"plan", b"track", b"zone"):
+        for what in (b"serial", b"state", b"event", b"map", b"name", b"label", b"plan", b"track", b"zone", b"identity"):
             self.assertIn(what + b"-of-the-deleted", self.path.read_bytes())
         before = self.held()
         self.assertTrue(store.delete(gone))

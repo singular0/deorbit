@@ -373,6 +373,19 @@ class RobotTests(WebTestCase):
                 self.assertEqual(json.loads(robot["state_json"]), STATE)
                 self.assertIsNone(robot["session"])
 
+    async def test_robot_that_told_its_serial(self) -> None:
+        await self.start()
+        store = self.server.store
+        for robot in (self.OTHER, self.ROBOT):
+            store.save_heartbeat(robot)
+        store.save_identity(self.ROBOT, "XXXXN2AB12XXXXXXX", "1.7.0-2933")
+        fields = ("robot_serial", "firmware", "model", "model_code")
+        board0, board1 = (await self.api("/api/robots"))["robots"]
+        self.assertEqual([board0[field] for field in fields], [None] * 4)
+        self.assertEqual([board1[field] for field in fields], ["XXXXN2AB12XXXXXXX", "1.7.0-2933", "D10", "N212"])
+        robot = (await self.api("/api/robot?vendor=n&serial=board1"))["robot"]
+        self.assertEqual([robot[field] for field in fields], [board1[field] for field in fields])
+
     async def test_robot_that_is_not_in_the_database(self) -> None:
         await self.start()
         self.server.store.save_state(self.ROBOT, STATE)

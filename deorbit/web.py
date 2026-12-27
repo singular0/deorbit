@@ -16,7 +16,7 @@ from importlib import resources
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs
 
-from .auth import RobotId
+from .auth import RobotId, model
 from .commands import ZONES_MAX, command, floorplan, scheduling, settings, track
 from .session import describe
 from .store import StoreError, now
@@ -561,9 +561,12 @@ class Web:
         return None if self._mqtt is None else self._mqtt.status()
 
     def _robot(self, row: dict[str, object]) -> dict[str, object]:
-        """A robot from the store as the API gives it: with its live session, or ``None`` when it has none."""
+        """A robot from the store as the API gives it: with the model its robot serial tells, and its live session, or ``None`` when it has none."""
         session = self._sessions.get(RobotId(row["vendor"], row["serial"]))
+        sold_as, code = model(row["robot_serial"])
         return {
             **{name: _finite(value) for name, value in row.items()},
+            "model": sold_as,
+            "model_code": code,
             "session": session and {"address": session.ip, "firmware": session.firmware, "since": session.since},
         }

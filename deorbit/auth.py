@@ -1,6 +1,7 @@
 """Robot identity and login verification."""
 
 import base64
+import re
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -21,6 +22,27 @@ class RobotId:
 
     def __str__(self) -> str:
         return f"{self.vendor}/{self.serial}"
+
+
+# A robot serial that tells the model (section 4 of the spec): 17 characters,
+# the fifth of them N for Neato. The fifth and the sixth are the appliance, the
+# next two the site it was made at, and the two after those the rest of the
+# model code.
+_ROBOT_SERIAL = re.compile(r"[A-Z0-9]{4}(N[A-Z0-9])[A-Z0-9]{2}([A-Z0-9]{2})[A-Z0-9]{7}")
+_MODELS = {"N1": "D9", "N2": "D10", "N3": "D8", "N4": "D20"}
+
+
+def model(robot_serial: str | None) -> tuple[str | None, str | None]:
+    """The model a robot is sold as, such as D10, and its full model code, such as N212, as its robot serial has them.
+
+    That is the serial of ``info.robot``, not the board serial of the login.
+    Each is ``None`` where the serial does not tell.
+    """
+    found = _ROBOT_SERIAL.fullmatch(robot_serial.upper()) if robot_serial else None
+    if found is None:
+        return None, None
+    appliance, rest = found.groups()
+    return _MODELS.get(appliance), appliance + rest
 
 
 class LoginRejected(Exception):

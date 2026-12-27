@@ -21,7 +21,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from deorbit import certs
 from deorbit import server as server_module
-from deorbit.auth import RobotId
+from deorbit.auth import RobotId, model
 from deorbit.config import TRACE, Config
 from deorbit.server import Server
 from deorbit.session import Session
@@ -86,6 +86,9 @@ class Robot:
 
 class ServerTestCase(unittest.IsolatedAsyncioTestCase):
     ROBOT = RobotId("n", "board1")
+    # Whether the server asks a robot for its serial after a login, as it does outside the tests. Only the tests of
+    # that have it do so: in any other, the call would be in the way of what the test has the robot be sent.
+    IDENTIFY = False
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -110,6 +113,10 @@ class ServerTestCase(unittest.IsolatedAsyncioTestCase):
             "database": self.dir / "db" / f"{self.id()}.db",
             **overrides,
         }
+        if not self.IDENTIFY:
+            silent = mock.patch.object(Session, "_identify", mock.AsyncMock())
+            silent.start()
+            self.addCleanup(silent.stop)
         config = Config(
             cert=self.dir / "certs" / "server.crt",
             key=self.dir / "certs" / "server.key",
@@ -244,6 +251,92 @@ class LoginTests(ServerTestCase):
                 while not logs.output:
                     await asyncio.sleep(0.01)
         self.assertIn("TLS handshake failed", logs.output[0])
+
+
+class ModelTests(unittest.TestCase):
+    def test_model_of_a_robot_serial(self) -> None:
+        for serial, expected in {
+            "XXXXN2AB12XXXXXXX": ("D10", "N212"),  # the spec's own example
+            "XXXXN1AB34XXXXXXX": ("D9", "N134"),
+            "XXXXN3AB56XXXXXXX": ("D8", "N356"),
+            "XXXXN4AB78XXXXXXX": ("D20", "N478"),
+            "xxxxn2ab12xxxxxxx": ("D10", "N212"),
+            "XXXXN9AB12XXXXXXX": (None, "N912"),  # an appliance the spec does not list
+            "XXXXV2AB12XXXXXXX": (None, None),  # not Neato's
+            "XXXXN2AB12XXXXXX": (None, None),
+            "XXXXN2AB12XXXXXXXX": (None, None),
+            "XXXXN2AB12XXXXXX\n": (None, None),
+            "": (None, None),
+            None: (None, None),
+        }.items():
+            with self.subTest(serial):
+                self.assertEqual(model(serial), expected)
+
+
+class IdentityTests(ServerTestCase):
+    """What a robot says of itself when the server asks, which it does after each login."""
+
+    IDENTIFY = True
+    SERIAL = "XXXXN2AB12XXXXXXX"
+
+    def identity(self) -> tuple | None:
+        with contextlib.closing(sqlite3.connect(self.server.config.database)) as db:
+            return db.execute("SELECT vendor, serial, robot_serial, firmware FROM identities").fetchone()
+
+    async def asked(self) -> tuple[Robot, dict]:
+        """A robot that has logged in, and what it was asked."""
+        robot, _ = await self.login()
+        request = await robot.recv()
+        self.assertEqual((request["type"], request["body"]), ("request", {"ability": "info.robot"}))
+        return robot, request
+
+    async def answer(self, code: int, body: object) -> None:
+        robot, request = await self.asked()
+        await robot.send({"type": "response", "id": request["id"], "code": code, "body": body})
+        # The session goes on whatever the answer was.
+        self.assertEqual((await robot.request("firmware.check", {}))["id"], "r1")
+        await robot.send_bytes(CLOSE)
+        await robot.wait_closed()
+        await self.gone()
+
+    async def test_answer_is_kept_and_replaced_at_the_next_login(self) -> None:
+        await self.start()
+        await self.answer(200, {"serial_number": self.SERIAL, "firmware": "1.7.0-2933"})
+        self.assertEqual(self.identity(), ("n", "board1", self.SERIAL, "1.7.0-2933"))
+        await self.answer(200, {"serial_number": self.SERIAL})
+        self.assertEqual(self.identity(), ("n", "board1", self.SERIAL, None))
+
+    async def test_answer_that_says_nothing_leaves_what_is_known(self) -> None:
+        await self.start()
+        await self.answer(200, {"serial_number": self.SERIAL, "firmware": "1.7.0-2933"})
+        for code, body in ((200, {}), (200, None), (200, []), (200, {"serial_number": 7}), (200, {"serial_number": ""}),
+                           (422, {"errors": {"ability": ["invalid"]}}), (503, {"serial_number": "other"})):
+            with self.subTest(code=code, body=body), self.assertLogs("deorbit", "WARNING") as logs:
+                await self.answer(code, body)
+            self.assertEqual(len(logs.output), 1)
+            self.assertIn("info.robot", logs.output[0])
+            self.assertEqual(self.identity(), ("n", "board1", self.SERIAL, "1.7.0-2933"))
+
+    async def test_robot_that_leaves_without_an_answer(self) -> None:
+        await self.start()
+        with self.assertLogs("deorbit", "INFO") as logs:
+            robot, _ = await self.asked()
+            await robot.send_bytes(CLOSE)
+            await robot.wait_closed()
+            await self.gone()
+        # The disconnect says it all: there is no line about the call.
+        self.assertEqual(logs.output[-1], "INFO:deorbit.session:[n/board1] disconnected: closed by robot")
+        self.assertFalse([line for line in logs.output if "info.robot" in line])
+        self.assertIsNone(self.identity())
+
+    async def test_robot_deleted_while_it_is_asked(self) -> None:
+        await self.start(keys=self.registry())
+        await self.asked()
+        self.assertTrue(await self.server.delete(self.ROBOT))
+        await asyncio.sleep(0.05)
+        with contextlib.closing(sqlite3.connect(self.server.config.database)) as db:
+            for table in ("identities", "events"):
+                self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone(), (0,))
 
 
 class RobotServiceTests(ServerTestCase):

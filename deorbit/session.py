@@ -87,10 +87,10 @@ class Session:
     async def run(self) -> None:
         # A fault is a disconnect that the robot or this server caused by doing what it must not.
         reason, fault = "internal error", True
-        heartbeat = None
+        tasks: list[asyncio.Task] = []
         try:
             await self._login()
-            heartbeat = asyncio.create_task(self._heartbeat())
+            tasks = [asyncio.create_task(self._heartbeat()), asyncio.create_task(self._identify())]
             reason, fault = await self._receive(), False
         except Disconnect as exc:
             reason, fault = str(exc), exc.fault
@@ -106,8 +106,10 @@ class Session:
         except Exception:
             log.exception("[%s] session failed", self.label)
         finally:
-            if heartbeat is not None:
-                heartbeat.cancel()
+            # Before the pending calls fail, so that the end of the session is not logged as a call without an answer
+            # too, and so that nothing more is written of a robot that is being deleted.
+            for task in tasks:
+                task.cancel()
             self._server.unregister(self)
             if self._close_reason is not None:
                 reason, fault = self._close_reason, False
@@ -181,6 +183,26 @@ class Session:
         self._server.register(self)
         body = {"ip_address": self.ip, "timezone": self._config.timezone}
         await self._send_json({"code": 200, "body": body}, "login response 200")
+
+    async def _identify(self) -> None:
+        """Ask the robot for its robot serial and firmware, as section 4 of the spec has the server do after a login, and keep them.
+
+        A task of its own, since the answer comes through the receive loop. A
+        robot that does not answer, or not with 200, is served all the same,
+        and what is known of it from before is kept.
+        """
+        try:
+            answer = await self.call("info.robot")
+        except OSError:  # no answer in time, or not sent: ``call`` has logged it
+            return
+        if answer.get("code") != 200:
+            return
+        body = answer.get("body")
+        serial, firmware = (body.get("serial_number"), body.get("firmware")) if isinstance(body, dict) else (None, None)
+        if not isinstance(serial, str) or not serial:
+            self._say(logging.WARNING, "info.robot without a serial number: not saved")
+            return
+        self._server.store.save_identity(self.robot, serial, firmware if isinstance(firmware, str) else None)
 
     async def _heartbeat(self) -> None:
         # The robot gives up after 70 seconds without a frame from us.

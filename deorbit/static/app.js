@@ -4231,14 +4231,23 @@ function connection(robot) {
   ]);
 }
 
-/** The robot's own facts, which are not needed at a glance: who made it, its serial, its firmware and its base. */
+/** What a robot is sold as, with its full model code, as "D10 (N212)", or the code alone for a model that is not known. */
+function modelText(robot) {
+  if (robot.model == null) return robot.model_code;
+  return `${robot.model} (${robot.model_code})`;
+}
+
+/** The robot's own facts, which are not needed at a glance: who made it, its model, its serials, its firmware and its base. */
 function robotFacts(robot) {
   return rows([
     ['Vendor', plain(vendorName(robot))],
+    // Both are known once the robot has told its serial, which it is asked for each time it logs in.
+    ['Model', plain(modelText(robot))],
+    ['Serial', robot.robot_serial == null ? plain(null) : h('span', { class: 'mono' }, robot.robot_serial)],
     // What the robot logs in as, and what it goes by until it is given a name; kept in lowercase, shown in capitals (user).
     ['Board serial', h('span', { class: 'mono' }, robot.serial.toUpperCase())],
-    // Known from the login, so only while the robot is connected.
-    ['Firmware', robot.session ? plain(robot.session.firmware) : none('Not connected')],
+    // From the login while the robot is connected, else what it said the last time it was asked.
+    ['Firmware', plain(robot.session?.firmware ?? robot.firmware)],
     ['Base type', plain(robot.base_type)],
     // A robot sends these whatever its base is, and only a cleaning center has a bag to speak of (user).
     ...(robot.base_type === 'cleaning_center' ? [

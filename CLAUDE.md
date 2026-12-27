@@ -66,7 +66,7 @@ docker compose run --rm deorbit python -m deorbit.certs [HOST ...]
 
 ## Current scope
 
-The server handles the whole wire protocol and logs what robots do. SQLite keeps each robot's last `peer.state` and heartbeat time, every `maps.create` body, the floor plans it accepted from this server with their zones and no-go lines, names given to robots and maps, and an event log. Other robot services get the minimal reply that keeps a robot happy (`firmware.check` → 404 "no update", `logs.list_files` → no URLs); a stored map is still answered `floorplan: false`. There is no authentication.
+The server handles the whole wire protocol and logs what robots do. SQLite keeps each robot's last `peer.state` and heartbeat time, every `maps.create` body, the floor plans it accepted from this server with their zones and no-go lines, names given to robots and maps, each robot's own serial and firmware, and an event log. Other robot services get the minimal reply that keeps a robot happy (`firmware.check` → 404 "no update", `logs.list_files` → no URLs); a stored map is still answered `floorplan: false`. There is no authentication.
 
 The web UI lists robots and shows each one's state, events and maps as pictures. It can:
 
@@ -84,7 +84,8 @@ What has met a real robot (firmware 1.7.0); everything else only the tests' scri
 - Commands: accepted start, pause, resume, cancel, return to base, and a start chosen in the Start menu. `utilities.find_me` has not been sent.
 - Schedule: answered `scheduling.show` and accepted `scheduling.update`; `scheduling.add` and `scheduling.delete` not sent, nor an event of several zones.
 - Floor plans: accepted `maps.promote_floorplan` and `maps.save_track`, then acknowledged a start on that zone and raised `pm_load_fail`: the zone was an 8-bit file of maxval 255, which the robot's 16-bit track reader refuses. No zone or no-go lines drawn as they now are have been sent, nor `maps.update_floorplan`, `maps.demote_floorplan` or `maps.delete_track`.
-- Settings: answered `settings.robot_language`, `settings.cleaning_options` and `settings.ota_updates`; failed `settings.sounds`, no longer sent, with a 503; accepted `settings.set_ota_updates`. The other two setters have not been sent.
+- Settings: answered `settings.robot_language`, `settings.cleaning_options` and `settings.ota_updates`; failed `settings.sounds` and `settings.set_sounds`, neither sent any more, with a 503; accepted `settings.set_ota_updates`. The other two setters have not been sent.
+- `info.robot`, sent after every login, has not met a real robot, so neither has the model read from its serial.
 - No real robot has been deleted while connected.
 - No Home Assistant has met the MQTT side: only the tests' broker, and a Mosquitto a copy of the database was published to.
 
@@ -94,10 +95,10 @@ What has met a real robot (firmware 1.7.0); everything else only the tests' scri
 | --- | --- |
 | `config.py` | settings, their defaults, the YAML file, `local_address` |
 | `framing.py` | 4-byte length prefix, heartbeat and close control frames |
-| `auth.py` | robot registry, signature, clock-skew and replay checks |
-| `session.py` | one connection: login, heartbeats, routing, `Session.call()` for robot abilities |
+| `auth.py` | robot registry, signature, clock-skew and replay checks; the model a robot serial tells |
+| `session.py` | one connection: login, `info.robot`, heartbeats, routing, `Session.call()` for robot abilities |
 | `services.py` | replies to robot-originated services |
-| `store.py` | SQLite: states, heartbeats, events, maps, floor plans, tracks, names |
+| `store.py` | SQLite: states, heartbeats, events, maps, floor plans, tracks, names, identities |
 | `server.py` | TLS listener, one live session per robot, deleting a robot |
 | `commands.py` | builds and checks what the web UI and Home Assistant send: commands, schedule events, settings, floor plans, zones and no-go lines |
 | `mqtt.py` | Home Assistant over an MQTT broker |
@@ -109,7 +110,7 @@ The robot protocol is not HTTP: a persistent TLS connection carrying frames of a
 
 **Connection path.** `Server.serve_forever` accepts raw sockets and `Server._handle` does the TLS handshake itself through `loop.connect_accepted_socket`, because `asyncio.start_server(ssl=...)` swallows handshake failures and a robot rejecting the certificate is the likeliest first problem. `_handle` sets `TCP_NODELAY` itself (asyncio does so only for sockets whose `proto` is TCP, and `socket.create_server` gives 0). A session's address is the socket's peer, nothing in the protocol carrying it, so `docker-compose.yml` uses the host's network (user): Docker's port forwarding gave every robot the gateway's address. Docker Desktop owners publish the ports instead (README).
 
-**Session lifecycle.** login → `Server.register` → heartbeat task → receive loop. `Session.run` is the one place that maps every way a connection ends to a logged disconnect reason; internal code raises `Disconnect(reason)`. `Server.sessions` holds at most one live session per robot; a newer login replaces the older through `Session.close`, which aborts the transport.
+**Session lifecycle.** login → `Server.register` → heartbeat and `_identify` tasks → receive loop. `Session.run` is the one place that maps every way a connection ends to a logged disconnect reason; internal code raises `Disconnect(reason)`. `Server.sessions` holds at most one live session per robot; a newer login replaces the older through `Session.close`, which aborts the transport.
 
 **Event log.** `Session` is the only writer: `login`, `disconnect` with its reason, `call` and `response` (with the ability, which `_pending` remembers since a response does not name it), and every robot message before its handler runs except `_UNLOGGED` (`peer.state`). Bodies go through `_redact`. A rejected login leaves `Session.robot` unset, so every `login` row was accepted.
 
@@ -119,6 +120,8 @@ The robot protocol is not HTTP: a persistent TLS connection carrying frames of a
 - Server → robot: `Session.call(ability, params, origin=...)` sends a request and awaits a future in `_pending` by ID; responses may come in any order; pending calls fail with `ConnectionError` when the session closes.
 
 **Identity and auth.** A robot is `RobotId(vendor, board serial)`, both lowercased, as it signs them. `Authenticator(keys=None)` accepts every well-formed login unverified; with a key registry it checks the RSA signature, clock skew and replay. Keys are loaded once into a dict, so no path is ever built from a serial off the wire; `delete_key` lists the directory as `load_keys` does for the same reason. `Authenticator.forget` refuses a deleted robot without a restart.
+
+**Robot serial and model.** After every login `Session._identify` calls `info.robot` (spec section 4) and keeps `serial_number` and `firmware` in `identities`. No answer, a code other than 200 or no serial costs the session nothing and leaves what was kept. It is a task because the answer comes through the receive loop; `run` cancels it before it fails the pending calls, so a robot that leaves meanwhile gets no "no answer" line and a deleted one no late row. The board stays the identity (`RobotId`); the robot serial only informs. `auth.model` reads the model from it when asked, so nothing derived is stored: 17 letters and digits, the fifth `N`; an appliance the spec does not list gives the model code alone, any other format nothing. The hardware platform is not guessed, as the spec says.
 
 **Configuration.** The `Config` dataclass is the single source of settings and defaults. `load` fills it from YAML by field name, converting by annotation, so a new field of type `Path`, `str`, `int`, `float` or `bool` needs no further code; relative paths resolve against the file. The only command-line option is `-c/--config`; a missing file is an error unless it is the default `./deorbit.yml`. `deorbit.yml` lists every setting at its default and the README's table repeats it: update both when adding a field. `load` refuses an `mqtt_topic` or `mqtt_discovery_prefix` with a wildcard or empty level, and an unknown `log_level`. `main` handles `generate_certs` (both of `cert`, `key` missing → generate for `orbital.deorbit`; one missing → exit, as generating would overwrite the other) and fills an empty `public_address` when `web` is on. A web port already taken stops the server at startup.
 
@@ -173,13 +176,13 @@ The robot protocol is not HTTP: a persistent TLS connection carrying frames of a
 
 ### Settings (`commands.settings`, `Web._settings`)
 
-- Three settings: `robot_language`, `cleaning_options`, `ota_updates`. Sounds are removed "completely" (user), server included; `settings.factory_reset` is left out (not a setting, irreversible, unknown effect on binding). The server stores none.
+- Three settings: `robot_language`, `cleaning_options`, `ota_updates`. Sounds are removed "completely" (user), server included; tried again on 2026-12-26, a real robot (1.7.0-2933) could neither give nor set them, its own database having no `VoiceEnabled` column, which nothing the server sends can mend; `settings.factory_reset` is left out (not a setting, irreversible, unknown effect on binding). The server stores none.
 - `_SETTERS` checks each value: exactly the setter's fields, all of them. A `language` is any non-empty text; the robot matches it against `available_languages`.
-- A real robot gave language `en` without `gender`, among `en`, `en-gb`, `de`, `es`, `fr-ca`, `fr-fr`, `it`, `ja`, `nl`, `pt-pt`, `sv`, `zh-hans`, `zh-hant`; `{"force_floorplan":false}`; `{"auto":true}`; and a 503 internal error to `settings.sounds`.
+- A real robot gave language `en` without `gender`, among `en`, `en-gb`, `de`, `es`, `fr-ca`, `fr-fr`, `it`, `ja`, `nl`, `pt-pt`, `sv`, `zh-hans`, `zh-hant`; `{"force_floorplan":false}`; `{"auto":true}`; and a 503 internal error to `settings.sounds` and `settings.set_sounds`.
 
 ### Floor plans (`commands.floorplan`, `Web._floorplan`)
 
-- Promote, update (replace) and demote (user). The server sends back a map the robot uploaded: its `rank_uuid`, both binaries as uploaded, and of `robot.base` only `x`, `y`, `dir` (a robot refuses extra keys). `date_created` is the map's `timing.end`, which the robot names files by; one not `YYYY-MM-DDTHH:MM:SSZ` fails a promotion, so it is refused (`_ended`). A promotion has `nogo_track` `null` and `cleaning_tracks` `[]`, as a robot's own (7.3).
+- Promote, update (replace) and demote (user). The server sends back a map the robot uploaded: its `rank_uuid`, both binaries as uploaded, and of `robot.base` only `x`, `y`, `dir` (a robot refuses extra keys). `date_created` is the map's `timing.end` (my choice: 6.3 asks only for a valid UTC timestamp); one not `YYYY-MM-DDTHH:MM:SSZ` is refused (`_ended`). A promotion has `nogo_track` `null` and `cleaning_tracks` `[]`, as a robot's own (6.3).
 - Choices: `promote` names no `old_rank_uuid`, `update` always does; UUIDs must be 8-4-4-4-12 hex (a robot deletes by it); binaries strict Base64; a floor plan is not put in its own place. A map's run need not be complete.
 - A real robot gave base `{"x":2147483647,"y":2147483647,"dir":0.0}` for maps whose `persistent_rank_uuid` was `null`: the spec's mark of an unplaced base, passed on as given. A map's `persistent_rank_uuid` is the `rank_id` of the floor plan its run was on.
 - No ability lists a robot's floor plans; `floorplans` is all the server knows, and one from the maker's cloud is not in it, so `demote` and `old_rank_uuid` are not held to it. A row not written after a 200 is a 503 saying the robot accepted; asking again fixes it.
@@ -187,10 +190,10 @@ The robot protocol is not HTTP: a persistent TLS connection carrying frames of a
 ### Zones and no-go lines (`commands.track`, `Web._track`)
 
 - The user asked for zones and no-go lines drawn on a floor plan's picture. Spec 6.3: `maps.save_track` creates or replaces tracks, `maps.delete_track` drops them; a zone is a `cleaning` track with `track_name` and `cleaning_mode`, no-go lines a `no-go` track. All of a floor plan's lines are one track (my reading of the single `nogo_track`), replaced whole; each zone is its own. A run names a zone as `track_id`; `nogo_enabled` says whether it minds the lines.
-- Track file (spec 6.3.1): the floor plan's `real_binary` header (origin, resolution, `alignment`) with maxval 65535; the `rank_binary` must be the same size (`_grid`); a 16-bit little-endian binary PGM, a marked cell 1024 (`_MARKED`), others 0; zlib, Base64. The floor plan's own binaries must be 8-bit with maxval 129–255. A real robot accepted an 8-bit maxval-255 zone and then failed the start with `pm_load_fail`: its track reader takes maxval 32769–65536 only.
+- Track file (spec 6.3.1): the floor plan's `real_binary` header (origin, resolution, `alignment`) with maxval 65535; the `rank_binary` must be the same size (`_grid`); a 16-bit little-endian binary PGM, a marked cell 1024 (`_MARKED`), others 0; zlib, Base64. The floor plan's own binaries must be 8-bit with maxval 129–255. A real robot accepted an 8-bit maxval-255 zone and then failed the start with `pm_load_fail`: a track's maxval must be 32769–65536. 1024 is given for a zone and only suggested for no-go lines (unverified).
 - `alignment` is recorded, not applied: 90–97% of cleaned `real_binary` cells lie on clear floor of the `rank_binary` on five real maps, so a cell on the page is that cell of either.
 - A robot stores a track unread and loads it only for a run using it, so a bad track fails only those runs; deleting it fixes them. `_pgm` inflates only the header (`_HEADER_MAX`) and refuses over `_CELLS_MAX` cells.
-- A zone is any simple polygon (user): 3 to `CORNERS_MAX` (100) corners at points where cells meet, covering every cell it touches (`_covered`, exact integer arithmetic). `_corners` refuses repeated corners and sides touching except at shared corners: a robot fills a zone as one area from a floor cell inside and fails a run on a zone with none (6.3.1), and several areas are unknown territory. A zone stored as a rectangle `[l, t, r, b]` before polygons is read as one (`polygonOf`), saved as a polygon once changed.
+- A zone is any simple polygon (user): 3 to `CORNERS_MAX` (100) corners at points where cells meet, covering every cell it touches (`_covered`, exact integer arithmetic). `_corners` refuses repeated corners and sides touching except at shared corners, which keeps a zone one area (my caution: the spec says only that a zone needs usable cells of cleanable floor inside, 6.3.1, and nothing of several areas). A zone stored as a rectangle `[l, t, r, b]` before polygons is read as one (`polygonOf`), saved as a polygon once changed.
 - Lines are Bresenham's, marking the corner cells of diagonal steps too (`_drawn`), so nothing slips through diagonally.
 - Limits (mine): a zone name 1 to `ZONE_NAME_MAX` (32) characters; 1 to `LINES_MAX` (100) lines, none of zero length; at most `ZONES_MAX` (6) zones per floor plan, as many as the page has colours (user: a fixed palette), enforced for new zones only.
 - `_track` 404s a floor plan not in `floorplans` or whose map is gone, and a zone `track_uuid` not in `tracks`. New zones get a v4 UUID; lines reuse the floor plan's no-go track UUID where there is one. `delete` is not held to the table.
@@ -216,7 +219,7 @@ The robot protocol is not HTTP: a persistent TLS connection carrying frames of a
 - `_serve` makes an `Mqtt` when `mqtt_host` is set. One broker connection in its own task (`_run`), retried every `_RETRY` s; the failure reason is logged once until it changes. Nothing of it ends the server.
 - Publishing derives from the database: `Store.watch` → `_changed` → `_update` builds each retained message (`_wanted`) and publishes those differing from `_sent`, so a heartbeat publishes nothing. A deleted robot's retained messages are cleared. On each connection and on Home Assistant's `online` birth, all robots are republished with `_sent` reset. A robot deleted while the server was down is not cleared (a gap).
 - Topics under `mqtt_topic` (`deorbit`): `status` (online/offline, also the will); per robot under `_node` (vendor and serial sanitised plus a hash, so two robots cannot collide): `availability`, `vacuum` (`state`, `fan_speed`, `segments`), `state` (`battery`, `charging`, `docked`, `errors`, `connected`), unretained `alert` and `notification`. Commands come on `command`, `fan_speed` and `clean_segments`. QoS 1 for retained messages and events.
-- One device per robot at `<prefix>/device/deorbit_<node>/config`: the vacuum, sensors Battery, Charging, Docked, Errors, Connected, events Alert and Notification; `availability_mode: all` except Connected. Manufacturer Neato for vendor `n`, Vorwerk for `1` and `2` (spec section 2); software version is the firmware of its last connection since startup.
+- One device per robot at `<prefix>/device/deorbit_<node>/config`: the vacuum, sensors Battery, Charging, Docked, Errors, Connected, events Alert and Notification; `availability_mode: all` except Connected. Manufacturer Neato for vendor `n`, Vorwerk for `1` and `2` (spec section 2); software version is the firmware of its last connection since startup, else the one in `identities`. Serial number is the robot serial once known, else the board serial; `model` and `model_id` are what it tells (`D10`, `N212`).
 - Vacuum activity: `error`, `paused`; `cleaning` for busy cleaning or `cleaning_standby`; `returning` for busy docking; else `docked` or `idle`. Errors text cut to 255 characters.
 - `start` resumes when the last state says it can, else starts on no floor plan in the fan speed's mode (`eco` until set, kept in memory only). `stop` is cancel, `locate` find me. Each runs as a task in `_calls`. Retained commands are ignored, as they would rerun at every connection.
 - Segments are the zones in `tracks`, by `track_uuid`, named with their floor plan in brackets where there are several (written in the `timezone` setting's zone). `clean_segments` sends one `cleaning.start` of one run per zone, in the fan speed Home Assistant set, else each in its own mode (user), minding no-go lines only with `mqtt_nogo_lines` (user: a setting, off by default) and where there are some. A line may bar the way from the base: a real robot, started on such a zone with the lines on, stood before its base with the brush running and raised nothing but `recovering_location`. Refused: non-list or non-string segments, unknown zones, zones of several floor plans, a robot not docked.
@@ -245,7 +248,7 @@ The robot protocol is not HTTP: a persistent TLS connection carrying frames of a
 - The bar: the name (link to the list), All robots after it with no arrow on every page but the list, the server's live indicator, the Home Assistant indicator (only with MQTT set; green without the beat when connected, red after a failed try), the scheme switch last.
 - The list: a card per robot with the name alone, an arrow to its page, and its pills; Bind a robot in the heading, disabled without WebUSB.
 - A robot's page: a top block of the name (with Info, Rename, Delete as icons alone at its right), the pills and the commands, then six tabs: Activity (Last run alone), Schedule, Maps, Settings, Events, Debug (the last state, whole, no explanation). The tab is not in the address. No explanations over tables.
-- A robot is called by its name, else its serial; the address stays vendor and serial. Info opens the Robot popover: vendor, board serial (in capitals), firmware, base type, and the cleaning centre's facts only for `base_type` `cleaning_center`.
+- A robot is called by its name, else its serial; the address stays vendor and serial. Info opens the Robot popover: vendor, model (`D10 (N212)`), serial (the robot's own), board serial (in capitals), firmware (the login's, else the last one kept), base type, and the cleaning centre's facts only for `base_type` `cleaning_center`.
 - Pills, in order, on the card and the top block: presence (Offline with when last heard; on the robot page a button opening the Connection popover), state (tone and icon per state in `STATES`/`ACTIONS`, the action after a line unless `invalid`), one per error (yellow Warning for severity `warning`, red Error otherwise, the code after a line), Docked, the cleaning centre's (only for `cleaning_center`), battery ("Battery: 90%", yellow from 40%, red from 15%, charging or quick boost after a line).
 - Last run: when the run started and whether on the base, then the `AUTONOMY` steps reached in time order; steps at -1 are not shown.
 - Times: `dated`, written by hand as `01.01.2000 12:30` (not locale), in events, maps and a map's start; `moment` (`when` then `dated`) in the Connection popover and Last run; `when` ("5 min ago") elsewhere; every time has `fullTime` as its `title`.
@@ -297,7 +300,7 @@ What `web.py` answers besides `static/`, all JSON. The README does not mention i
 
 `/api/robots` and `/api/robot` also give `now`, `version`, and `home_assistant`: `null` without `mqtt_host`, else `connected` and `error`.
 
-A robot is its `robots` columns, its `name` or `null`, the fields below, and `session`: `null` or `address`, `firmware`, `since`. Booleans are 1/0, objects and arrays JSON text, a missing field `null`.
+A robot is its `robots` columns, its `name` or `null`, what `info.robot` gave (`robot_serial`, `firmware`) with the `model` and `model_code` read from it, each `null` when not known, the fields below, and `session`: `null` or `address`, `firmware`, `since`. Booleans are 1/0, objects and arrays JSON text, a missing field `null`.
 
 | Field | Where in the state |
 | --- | --- |
@@ -346,6 +349,7 @@ Created with its directory at first start. Times are UTC like `2026-10-08T13:55:
 | `robots` | `vendor`, `serial` (lowercase, as logged `[<vendor>/<board serial>]`); `heartbeat_at`; `state_at`, `state_json` (last state, whole) |
 | `names` | `vendor`, `serial`, `name` |
 | `map_names` | `vendor`, `serial`, `map_id`, `name` |
+| `identities` | `vendor`, `serial`; `robot_serial`, `firmware`: the last `info.robot` answer |
 | `events` | `id` (order, reusable after a delete); `at`; `vendor`, `serial`; `kind` (`login`, `disconnect`, `call`, or `request`/`event`/`response`); `service`; `body_json`: a login's `address`, `firmware`, `verified`; a disconnect's `reason`; a call's sent body with `ability`; a response's `ability`, `code`, `body` |
 | `maps` | `id` (arrival order, reusable after a delete); `at`; `vendor`, `serial`; `map_json`, the `maps.create` body whole with Base64 binaries |
 | `floorplans` | `vendor`, `serial`, `rank_uuid`, `map_id`, `at` (accepted); only what this server gave |
@@ -360,7 +364,7 @@ sqlite3 data/deorbit.db "SELECT map_json ->> '$.map.rank_binary' FROM maps WHERE
 
 ## Tests
 
-- `test_server.py` is end-to-end: a scripted `Robot` talks to a real `Server` over TLS on an ephemeral port, certificates and a robot key generated once per class. `ServerTestCase.start(**overrides)` takes `Config` overrides (e.g. short `heartbeat_interval`, `idle_timeout`); `login()` returns the wire-side `Robot` and server-side `Session`. Each test has its own database file. `ConsoleTests` checks log lines through `assertLogs`.
+- `test_server.py` is end-to-end: a scripted `Robot` talks to a real `Server` over TLS on an ephemeral port, certificates and a robot key generated once per class. `ServerTestCase.start(**overrides)` takes `Config` overrides (e.g. short `heartbeat_interval`, `idle_timeout`); `login()` returns the wire-side `Robot` and server-side `Session`. Each test has its own database file. `start` silences `Session._identify` unless the class sets `IDENTIFY`, as `IdentityTests` does, so that `info.robot` is not the first thing every scripted robot is sent. `ConsoleTests` checks log lines through `assertLogs`.
 - `test_config.py` calls `main()` through a helper that patches out `_serve`, `logging.basicConfig` and `local_address`; `LocalAddressTests` tests the latter with a mocked socket.
 - `test_store.py` drives a `Store` directly and checks the file through a second connection.
 - `test_web.py` runs `Web` beside the `Server` and speaks raw HTTP, so it can send malformed requests and choose `Host` and `Origin`; `api()` fails on JSON a browser would refuse. Tests where the robot answers rely on in-order handling to show a refused request sent it nothing. A file that refuses writes is made with a trigger through a second connection. Tests that delete a robot use `registry()`, a copy of the shared key directory.

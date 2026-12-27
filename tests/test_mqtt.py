@@ -305,6 +305,22 @@ class AnnounceTests(MqttTestCase):
         # The firmware outlives the connection that gave it.
         self.assertEqual((await self.announced())["device"]["sw_version"], "4.5.3-189")
 
+    async def test_robot_that_told_its_serial(self) -> None:
+        await self.start()
+        self.store.save_state(self.ROBOT, STATE)
+        await self.announced()
+        self.store.save_identity(self.ROBOT, "XXXXN2AB12XXXXXXX", "1.7.0-2933")
+        device = await self.retained(DISCOVERY, lambda device: "model" in device["device"])
+        self.assertEqual(device["device"], {
+            "identifiers": [f"deorbit_{NODE}"], "name": "board1", "serial_number": "XXXXN2AB12XXXXXXX",
+            "model": "D10", "model_id": "N212", "manufacturer": "Neato", "sw_version": "1.7.0-2933",
+        })
+        # One whose serial does not tell the model has the serial alone.
+        self.store.save_identity(self.ROBOT, "unlike-a-serial", None)
+        device = await self.retained(DISCOVERY, lambda device: "model" not in device["device"])
+        self.assertEqual(device["device"]["serial_number"], "unlike-a-serial")
+        self.assertNotIn("model_id", device["device"])
+
     async def test_state_follows_the_robot(self) -> None:
         await self.start()
         robot, _ = await self.login()

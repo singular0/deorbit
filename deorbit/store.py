@@ -1,4 +1,4 @@
-"""SQLite database of what the server remembers about each robot: its state, its events, its maps and their names, its floor plans with their zones and no-go lines, and its name."""
+"""SQLite database of what the server remembers about each robot: its state, its events, its maps and their names, its floor plans with their zones and no-go lines, its name, and its robot serial and firmware."""
 
 import json
 import logging
@@ -61,21 +61,21 @@ _STATE_FIELDS = (
     *((f"autonomy_{name}", f"$.autonomy_states.{name}") for name in _AUTONOMY_STATES),
 )
 
-# A robot's row as it is read: its own columns and the name it was given, then
-# each state field as ``json_extract`` gives it. That is true and false as 1
-# and 0, an object or an array as JSON, anything else as it is, and NULL for a
-# field the state lacks. The names and paths come from this module, never from
-# the wire.
-_ROBOT = "vendor, serial, name, heartbeat_at, state_at, " + ", ".join(
+# A robot's row as it is read: its own columns, the name it was given and what it
+# said of itself when it was asked (``info.robot``), then each state field as
+# ``json_extract`` gives it. That is true and false as 1 and 0, an object or an
+# array as JSON, anything else as it is, and NULL for a field the state lacks.
+# The names and paths come from this module, never from the wire.
+_ROBOT = "vendor, serial, name, robot_serial, firmware, heartbeat_at, state_at, " + ", ".join(
     f"json_extract(state_json, '{path}') AS {name}" for name, path in _STATE_FIELDS
 )
 
-# Where that is read from: a robot's row, beside its name if it was given one.
-_ROBOTS = "robots LEFT JOIN names USING (vendor, serial)"
+# Where that is read from: a robot's row, beside its name if it was given one and its identity if it has told it.
+_ROBOTS = "robots LEFT JOIN names USING (vendor, serial) LEFT JOIN identities USING (vendor, serial)"
 
 # Every table. Each names the robot a row is of by its vendor and serial, which
 # is how ``delete`` finds all there is of one.
-_TABLES = ("robots", "events", "maps", "names", "map_names", "floorplans", "tracks")
+_TABLES = ("robots", "events", "maps", "names", "map_names", "floorplans", "tracks", "identities")
 
 # A map as a list of maps gives it: its columns, with everything in the body
 # but the two binaries, and the name it was given. The binaries are most of a
@@ -194,6 +194,17 @@ CREATE TABLE IF NOT EXISTS tracks (
     CONSTRAINT shape_json_is_json CHECK (json_valid(shape_json))
 )
 """,
+    # What a robot answered to info.robot when it last logged in. A table and no
+    # columns of its row, as for names: it is added to a file from before.
+    """
+CREATE TABLE IF NOT EXISTS identities (
+    vendor       TEXT NOT NULL,
+    serial       TEXT NOT NULL,
+    robot_serial TEXT NOT NULL,  -- the serial its owner knows, which tells the model, not the board serial
+    firmware     TEXT,           -- the firmware it had then
+    PRIMARY KEY (vendor, serial)
+)
+""",
 )
 
 
@@ -295,6 +306,14 @@ class Store:
         )
         return self._write(robot, sql, (robot.vendor, robot.serial, name))
 
+    def save_identity(self, robot: RobotId, robot_serial: str, firmware: str | None) -> bool:
+        """Keep what the robot said of itself, in place of what it said before, and say whether the file now has it so."""
+        sql = (
+            "INSERT INTO identities (vendor, serial, robot_serial, firmware) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (vendor, serial) DO UPDATE SET robot_serial = excluded.robot_serial, firmware = excluded.firmware"
+        )
+        return self._write(robot, sql, (robot.vendor, robot.serial, robot_serial, firmware))
+
     def save_map_name(self, robot: RobotId, map_id: int, name: str | None) -> bool:
         """Give the robot's map of that ``id`` a name, or with ``None`` take the one it has away, and say whether the file now has it so."""
         where = (robot.vendor, robot.serial, map_id)
@@ -379,11 +398,11 @@ class Store:
         return True
 
     def robots(self) -> list[dict[str, object]]:
-        """Every robot with its name and the fields of its state, ordered by vendor and serial, without the ``state_json`` that ``robot`` gives."""
+        """Every robot with its name, its identity and the fields of its state, ordered by vendor and serial, without the ``state_json`` that ``robot`` gives."""
         return self._select(f"SELECT {_ROBOT} FROM {_ROBOTS} ORDER BY vendor, serial")
 
     def robot(self, robot: RobotId) -> dict[str, object] | None:
-        """The robot with its name, the fields of its state and the whole of it, or ``None`` if it has never sent a state or a heartbeat."""
+        """The robot with its name, its identity, the fields of its state and the whole of it, or ``None`` if it has never sent a state or a heartbeat."""
         sql = f"SELECT {_ROBOT}, state_json FROM {_ROBOTS} WHERE vendor = ? AND serial = ?"
         rows = self._select(sql, (robot.vendor, robot.serial))
         return rows[0] if rows else None

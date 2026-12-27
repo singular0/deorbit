@@ -4,7 +4,7 @@
 
 This document specifies the server required by Neato robots. It is not an HTTP/OpenAPI API: the robot uses a persistent, bidirectional TLS/TCP connection with length-prefixed JSON messages.
 
-The words **MUST**, **SHOULD**, and **MAY** describe compatibility requirements. The structures below distinguish fields constructed or validated by Tron software from fields passed through to the robot IPC.
+The words **MUST**, **SHOULD**, and **MAY** describe compatibility requirements.
 
 This specification does not define a mobile-app API, account authentication, or an administrative API.
 
@@ -83,6 +83,27 @@ Immediately after login the client sends its current state. The server MUST acce
 
 The robot normally sends a heartbeat every 60 seconds and disconnects if it receives no frame for more than 70 seconds. The server MUST send a heartbeat or another frame at least once per 60 seconds. Receipt of `0x00` SHOULD close the session without sending another application message. Unexpected EOF, invalid JSON, or an authentication failure SHOULD close the connection.
 
+### Robot identification and hardware capabilities
+
+After login, request `info.robot` and store its `serial_number` and `firmware` alongside the authenticated registry entry. Use the robot serial for model lookup. Keep the login pair `(vendor, serial)` as the board identity even when model lookup fails.
+
+For 17-character Neato robot serials, count positions from 1 and include both endpoints.
+
+| Field | Positions | Interpretation |
+|---|---|---|
+| Vendor code | 5 | `N` for Neato |
+| Appliance code | 5–6 | `N1` → D9, `N2` → D10, `N3` → D8, `N4` → D20 |
+| Manufacturing site | 7–8 | Manufacturer code |
+| Full model code | 5–6 followed by 9–10 | Concatenate both pairs in order. |
+
+For example, the synthetic serial `XXXXN2AB12XXXXXXX` yields D10 and model code `N212`. Leave the commercial model unknown for unrecognized codes or unsupported serial formats.
+
+Neither login nor `info.robot` reports the hardware platform. The protocol defines no mapping from vendor or commercial model to platform. Leave the platform unknown unless independently verified.
+
+`info.abilities` reports ability versions. A reported version does not guarantee support for every action in that group.
+
+**Sound settings.** Send `settings.sounds` and `settings.set_sounds` only when support is confirmed for the device.
+
 ## 5. Authenticated message envelope
 
 ### Request
@@ -138,7 +159,7 @@ To invoke a robot ability, send a request whose body contains `ability`. The `to
 }
 ```
 
-The server MUST send a non-empty string `id` and an object `body` containing a string `ability` in `<group>.<action>` form. For IPC-backed abilities Tron forwards the complete body unchanged, including `ability` and any extra fields, and copies the IPC response code and body into the Orbital response. Unless explicitly marked optional or nullable, every field shown in a command structure is required. Requirements may be enforced by Tron or by the matching robot IPC implementation, as noted.
+The server MUST send a non-empty string `id` and an object `body` containing a string `ability` in `<group>.<action>` form. Unless explicitly marked optional or nullable, every field shown in a command structure is required.
 
 The following scalar conventions are used in the command schemas:
 
@@ -150,7 +171,7 @@ The following scalar conventions are used in the command schemas:
 | Cleaning mode | `"eco"`, `"turbo"`, `"auto"`, or `"max"`. |
 | Navigation mode | `"normal"` or `"gentle"`. |
 
-An encoded map is the standard Base64 encoding (RFC 4648 alphabet with `=` padding, no line breaks) of the raw bytes of one of the robot's compressed PGM map files (`.pgm.nz`). It appears as `rank_binary` and `real_binary` in `maps.create`, `maps.promote_floorplan`, and `maps.update_floorplan`, and as `binary` in `nogo_track`/`cleaning_tracks` and as `track_binary` in `maps.save_track`. The client never parses this content: for `maps.create` and its own promotion call it Base64-encodes the local files unchanged, and for the track fields it passes the string to the robot IPC untouched. Tron therefore imposes no content, size, or decodability requirements of its own — a binary that is not valid Base64, or not a PGM file the robot accepts, fails only at the robot IPC. Conversely, a server that stores a binary and later returns it in `maps.promote_floorplan` or `maps.update_floorplan` MUST send it back byte-for-byte as received; the client's own promotion re-encodes the same local files, so what the robot accepts for a floor plan is exactly what it uploaded. The PGM layout itself (header, cell values, compression) is defined by the robot's mapping stack, not by Tron, and is outside this specification.
+An encoded map is the standard Base64 encoding (RFC 4648 alphabet with `=` padding, no line breaks) of the raw bytes of one of the robot's compressed PGM map files (`.pgm.nz`). It appears as `rank_binary` and `real_binary` in `maps.create`, `maps.promote_floorplan`, and `maps.update_floorplan`, and as `binary` in `nogo_track`/`cleaning_tracks` and as `track_binary` in `maps.save_track`. The server MUST return stored map binaries byte-for-byte as received.
 
 The configured command surface is:
 
@@ -215,9 +236,9 @@ CleaningRun = {
 }
 ```
 
-`runs` is required, non-null, and MUST be a non-empty array of `CleaningRun`. Tron only checks that it is non-null; an empty or malformed array fails later and normally returns `503`. `force_floorplan` is optional and defaults to `false`, but an Orbital-initiated start is classified as app-started and the robot replaces this value with its saved `settings.cleaning_options.force_floorplan` setting. Success is `200` with `{}`; invalid or unavailable maps return `422` with `{}`.
+`runs` is required, non-null, and MUST be a non-empty array of `CleaningRun`. An empty or malformed array normally returns `503`. `force_floorplan` is optional and defaults to `false`, but an Orbital-initiated start is classified as app-started and the robot replaces this value with its saved `settings.cleaning_options.force_floorplan` setting. Success is `200` with `{}`; invalid or unavailable maps return `422` with `{}`.
 
-The `200` acknowledges the command, not the cleaning (verified against firmware 1.7.0-2933): the robot's command layer forwards a start to the navigation stack even when it already knows the start data is unusable, and a floor plan or track that then fails to load raises the `pm_load_fail` alert (severity `error`) and the run fails to start cleaning — after the `200` was sent. A server learns of the failure only asynchronously: through the `robots.error_codes` event and `robots.notify` message carrying `pm_load_fail`, through `pm_load_fail` appearing in `peer.state` `errors`, and through `cleaning.show` returning `503` because no session exists. A server MUST treat these signals, not the `200`, as the outcome of a start.
+On firmware 1.7.0-2933, `200` acknowledges receipt. A map or track failure can still prevent cleaning and trigger `pm_load_fail` (severity `error`). A server learns of the failure only asynchronously: through the `robots.error_codes` event and `robots.notify` message carrying `pm_load_fail`, through `pm_load_fail` appearing in `peer.state` `errors`, and through `cleaning.show` returning `503` because no session exists. A server MUST treat these signals, not the `200`, as the outcome of a start.
 
 The other cleaning/state controls have no fields beyond `ability` unless stated:
 
@@ -321,11 +342,11 @@ For a scheduled zone run, the robot stores and uses that run's `settings.mode` e
 }
 ```
 
-`scheduling.delete` requires string `id` and returns `200` with `{}`. Invalid schedule data is reported by the robot IPC as `500` with `{}` rather than as field-level validation errors.
+`scheduling.delete` requires string `id` and returns `200` with `{}`. Invalid schedule data returns `500` with `{}` rather than as field-level validation errors.
 
 ### 6.3 Map commands
 
-All five maps actions are pure passthroughs in the client: Tron performs no validation of its own and forwards the body unchanged to the robot IPC, copying the IPC code and body back, so every requirement in this section is enforced by the robot IPC implementation for maps ability `1.2.0`, not by Tron. The client's ability history records that maps `1.1.0` added `maps.update_floorplan` and the `cleaning_mode` field of `maps.save_track`, and that maps `1.2.0` extended `maps.save_track` and `maps.delete_track` to multiple tracks in one call; earlier versions took a single track per call.
+This section describes maps ability `1.2.0`. Maps `1.1.0` added `maps.update_floorplan` and the `cleaning_mode` field of `maps.save_track`, and that maps `1.2.0` extended `maps.save_track` and `maps.delete_track` to multiple tracks in one call; earlier versions took a single track per call.
 
 `maps.promote_floorplan` requires exactly the following nested `base` and track shapes. Extra top-level fields are tolerated, but extra or missing keys inside `base`, `nogo_track`, or `cleaning_tracks` make the request invalid.
 
@@ -353,7 +374,7 @@ All five maps actions are pure passthroughs in the client: Tron performs no vali
 
 `rank_uuid` and track UUIDs are strings; binaries are Base64 strings; `base.x` and `base.y` are integer millimetres; `base.dir` is a numeric heading in degrees; and `date_created` is a UTC timestamp. `old_rank_uuid` is `null` for a new promotion or the UUID of the promoted floor plan being superseded. `nogo_track` may be `null`, and `cleaning_tracks` may be `null` or an array. Success is `200` with `{}`; malformed top-level data returns `400`, while a failure after validation returns `422`.
 
-On the robot (verified against firmware 1.7.0-2933), `date_created` is not merely metadata: it is reformatted `YYYY-MM-DD_HH-MM-SS` (UTC) and prefixed to the secure-store identities of the two map files (`<date>_rank_<rank_uuid>` and `<date>_real_<rank_uuid>`), and it is stored as the floor plan's `end_time`. The navigation stack later reconstructs the same file names from that stored value, so a `date_created` that differs from the upload's `timing.end` does not break loading, localization, or tracks — the robot's own promotion reuses `timing.end` only by convention. The value MUST still parse as a UTC timestamp, or promotion fails. Promoting a `rank_uuid` the robot already stores succeeds only if both binaries are byte-identical to the stored ones; different binaries under an existing `rank_uuid` fail with `422`. `base` is stored as sent and handed to the navigation stack without range validation.
+On firmware 1.7.0-2933, `date_created` MUST be a valid UTC timestamp. It may differ from the upload’s `timing.end`. Reusing a `rank_uuid` with different binaries returns `422`. Out-of-range `base` values may be accepted.
 
 `maps.update_floorplan` supersedes an existing promoted floor plan and requires this reduced structure:
 
@@ -402,18 +423,18 @@ When several runs reference the same zone, the firmware keeps only the last mode
 Zones (cleaning tracks) and no-go lines (the no-go track) belong to exactly one floor plan and are never shared between floor plans, so replacing the underlying map has these consequences for them:
 
 - A new promotion (`maps.promote_floorplan` with `old_rank_uuid:null`) starts the floor plan with only the tracks supplied in the request. The client's auto-promotion after a `maps.create` response with `floorplan:true` (section 7.3) supplies `nogo_track:null` and `cleaning_tracks:[]`, so such a floor plan starts with no zones and no no-go lines.
-- A replacement (`maps.update_floorplan`) carries no track fields, so it neither replaces nor deletes the existing tracks: the zones and no-go lines of the superseded floor plan in `old_rank_uuid` are expected to remain in effect for the updated floor plan. This preservation is implemented by the robot IPC layer and is not separately verified against firmware 1.7.0-2933.
+- A replacement (`maps.update_floorplan`) carries no track fields, so it neither replaces nor deletes the existing tracks: the zones and no-go lines of the superseded floor plan in `old_rank_uuid` are expected to remain in effect for the updated floor plan. This behavior is unverified on firmware 1.7.0-2933.
 - A demotion (`maps.demote_floorplan`) removes the floor plan and all of its zones and no-go lines, as described above.
 
 #### 6.3.1 Track map files and floor-plan loading (firmware 1.7.0-2933)
 
-The robot's navigation stack loads map files only when a run starts on a floor plan: the rank and real maps for any persistent run, the no-go track only when `nogo_enabled` is true, and a cleaning track only for a run that names its `track_id`. A file that then fails to load raises the `pm_load_fail` alert (severity `error`), which reaches the server as a `robots.error_codes` event, a `robots.notify` message, and an entry in `peer.state` `errors` — not as a command failure; see the `cleaning.start` acknowledgment caveat in section 6.1. Consequently, a corrupt cleaning track breaks only runs that use its `track_id`, a corrupt no-go track breaks only runs with `nogo_enabled`, and corrupt rank/real maps break every persistent run on the floor plan; whole-floor runs do not load cleaning tracks at all.
+Map failures can occur when a run starts. A file that then fails to load raises the `pm_load_fail` alert (severity `error`), which reaches the server as a `robots.error_codes` event, a `robots.notify` message, and an entry in `peer.state` `errors` — not as a command failure; see the `cleaning.start` acknowledgment caveat in section 6.1. Consequently, a corrupt cleaning track breaks only runs that use its `track_id`, a corrupt no-go track breaks only runs with `nogo_enabled`, and corrupt rank/real maps break every persistent run on the floor plan; whole-floor runs do not load cleaning tracks at all.
 
-The file format, as parsed by the robot's own reader (verified against firmware 1.7.0-2933):
+Map file format verified on firmware 1.7.0-2933
 
 - zlib-compressed (RFC 1950) binary PGM. Any compression level is accepted; the robot's own files use zlib's default.
 - The first line must contain `P5` (a substring match, not strict equality).
-- Lines starting with `#` are comments. A comment line containing `# Neato metadata` is parsed for `origin_x=%d origin_y=%d resolution=%d alignment=%f`; at least three of the four assignments must parse for the metadata to be used, and an omitted `alignment` defaults to `0`. The comment is optional: without it the raster still loads, but the map has no geographic reference. `origin_x`/`origin_y` locate the map in millimetres, `resolution` is the side of a cell in millimetres, and `alignment` is a rotation in radians, normalized into [0, 2π). Floor-plan training gives the `rank_binary` a non-zero alignment (for example `1.535890`) while the `real_binary` of the same run carries `0.000000`. Header lines are read into a 128-byte buffer, so every header line must be shorter than that.
+- Lines starting with `#` are comments. A comment line containing `# Neato metadata` is parsed for `origin_x=%d origin_y=%d resolution=%d alignment=%f`; at least three of the four assignments must parse for the metadata to be used, and an omitted `alignment` defaults to `0`. The comment is optional: without it the raster still loads, but the map has no geographic reference. `origin_x`/`origin_y` locate the map in millimetres, `resolution` is the side of a cell in millimetres, and `alignment` is a rotation in radians, normalized into [0, 2π). Floor-plan training gives the `rank_binary` a non-zero alignment (for example `1.535890`) while the `real_binary` of the same run carries `0.000000`. Each header line must be shorter than 128 bytes.
 - The first non-comment line gives width and height as decimal numbers; width × height must not exceed the destination layer (2000×2000 for floor-plan maps on 1.7.0-2933).
 - The next line gives the maxval, and its range selects the layer kind. Byte-per-cell layers — the rank and real maps — require a maxval from 129 through 255 (the robot writes 255). The 16-bit layers used by **track maps** require a maxval from 32769 through 65536 (65535 is the value to write); their raster is two bytes per cell, little-endian. A file whose maxval fits neither range fails the load.
 - The raster begins one or two whitespace bytes (space or carriage return) after the maxval digits — the robot writes a single `\r`. A load fails, and the run later raises `pm_load_fail`, when any of these structural checks fails.
@@ -422,12 +443,12 @@ The file format, as parsed by the robot's own reader (verified against firmware 
 
 Track placement and content:
 
-- Tracks are positioned against the **real** map, not the rank map. The navigation stack requires the zone map, the zone mask it derives, and the loaded persistent real ("global track") map to have identical dimensions, and merges the zone into the real map's frame. A track's width and height MUST therefore equal the floor plan's (2000×2000 on 1.7.0-2933), and its header SHOULD be that of the floor plan's `real_binary` — origin, resolution, and `alignment` — rather than of `rank_binary`, whose non-zero alignment belongs to the rotated rank frame, with only the maxval changed to the track file's `65535`.
-- A cell of a zone is marked with the 16-bit value **1024** (`0x400`): the zone loader rewrites every freshly loaded cell equal to `0x400` into its zone flag, exactly, and nothing else marks a cell. No-go tracks share the same 16-bit loader and file format; their cells are applied to the track map as virtual obstacles, and while the same loader makes an 8-bit file fail identically, the exact no-go marking value is not separately verified — 1024 is the value to use, as for a zone.
-- Internally a zone is treated as an area with an interior: after load, the ZoneManager scans the zone for usable interior cells (cleanable floor inside the zone) and flood-fills the region, failing the run when it finds none ("No valid interior zone cell found").
-- As confirmation of the load path, on 1.7.0-2933 a cleaning track drawn as a byte-per-cell file (maxval `255`, a rectangle filled with `255`) was accepted by `maps.save_track` but made a zone run on it fail with `pm_load_fail` the moment the run started, while the same floor plan loaded normally for whole-floor and scheduled runs: the file died in the 16-bit reader's maxval check, before any cell was read.
+- Tracks use the **real** map coordinate frame. A track’s width and height MUST therefore equal the floor plan's (2000×2000 on 1.7.0-2933), and its header SHOULD be that of the floor plan's `real_binary` — origin, resolution, and `alignment` — rather than of `rank_binary`, whose non-zero alignment belongs to the rotated rank frame, with only the maxval changed to the track file's `65535`.
+- Mark zone cells with the 16-bit value **1024** (`0x400`). No-go tracks use the same 16-bit format. The suggested no-go marking value of 1024 remains unverified.
+- A zone must contain usable interior cells on cleanable floor.
+- On firmware 1.7.0-2933, `maps.save_track` accepted an 8-bit cleaning track with maxval `255`, but a zone run using it failed with `pm_load_fail`.
 
-When a run starts on a floor plan, the robot first localizes into the loaded map and reports the `recovering_location` warning while doing so. This is normal at the start of persistent and zone runs and clears when the position is recovered; if localization fails, the robot raises `persistent_relocalization_fail`, which Tron reports as `persistent_relocalization_fail_clean` or `persistent_relocalization_fail_cancel` according to `force_floorplan` (see section 7.1).
+When a run starts on a floor plan, the robot first localizes into the loaded map and reports the `recovering_location` warning while doing so. This is normal at the start of persistent and zone runs and clears when the position is recovered; if localization fails, the robot reports `persistent_relocalization_fail_clean` or `persistent_relocalization_fail_cancel` according to `force_floorplan` (see section 7.1).
 
 ### 6.4 Settings, information, utilities, and maintenance
 
@@ -440,19 +461,19 @@ When a run starts on a floor plan, the robot first localizes into the loaded map
 | `settings.set_robot_language` | `language`: non-empty string from the preceding `available_languages` array, matched case-insensitively | `{}`. |
 | `settings.cleaning_options` | None | `{"force_floorplan":boolean}`. |
 | `settings.set_cleaning_options` | Optional `force_floorplan`: Boolean | `{}`. An omitted setting is a no-op. |
-| `settings.sounds` | None | Object with Boolean `enabled`, `voice` (`on` or `off`), and integer `volume`; volume is conventionally `0` through `100`. |
-| `settings.set_sounds` | Required `enabled`: Boolean; optional `voice`: `"on"` or `"off"`; optional `volume`: integer defaulting to `100` | `{}`. |
+| `settings.sounds` | None | Object with Boolean `enabled`, `voice` (`on` or `off`), and integer `volume`; volume is conventionally `0` through `100`. See [hardware capabilities](#robot-identification-and-hardware-capabilities). |
+| `settings.set_sounds` | Required `enabled`: Boolean; optional `voice`: `"on"` or `"off"`; optional `volume`: integer defaulting to `100` | `{}`. See [hardware capabilities](#robot-identification-and-hardware-capabilities). |
 | `settings.ota_updates` | None | `{"auto":boolean}`. |
 | `settings.set_ota_updates` | Required `auto`: Boolean | `{}`; a missing or non-Boolean value returns `400` with `{}`. |
 | `settings.factory_reset` | None | `{}` after initiating a local factory reset. |
 | `utilities.find_me` | None | `{}` after requesting the audible locator. |
-| `utilities.light_ring` | No fields defined by Tron | Vendor-specific IPC result; this action is only available on supported Vorwerk builds. |
+| `utilities.light_ring` | None specified | Vendor-specific response on supported Vorwerk devices only. |
 | `extraction.start` | None | `{}` after requesting cleaning-center extraction. |
 | `ota_update.start` | Optional `silent`: Boolean, default `false` | `{}` immediately; checking, download, and installation continue asynchronously. |
 | `ota_update.show` | None | `{"state":string,"download_percent":number}`. |
 | `debug.echo_body` | Any JSON members | The complete request body, unchanged. |
 
-Tron-managed values for `ota_update.show.state` are `checking_for_update`, `downloading_update`, `error_checking_for_update`, `error_downloading_update`, `no_recent_update_check`, `no_update_available`, and `update_downloaded`. During installation the field is replaced by the robot's string status, including `swu_started`, `swu_started_silent`, `swu_success`, `swu_new_version_detected`, `swu_error_low_battery`, `swu_error_internal`, and the specific `swu_error_*` installer failures. `download_percent` is normally from `0.0` through `100.0`.
+Pre-installation values for `ota_update.show.state` are `checking_for_update`, `downloading_update`, `error_checking_for_update`, `error_downloading_update`, `no_recent_update_check`, `no_update_available`, and `update_downloaded`. During installation the field is replaced by the robot's string status, including `swu_started`, `swu_started_silent`, `swu_success`, `swu_new_version_detected`, `swu_error_low_battery`, `swu_error_internal`, and the specific `swu_error_*` installer failures. `download_percent` is normally from `0.0` through `100.0`.
 
 `utilities.switch_env` requires `env` to be `playground`, `qa`, `staging`, or `production`. Success sends `200` with `{}` before disconnecting and reconnecting to the new hostname. Missing, invalid, or unchanged environments return `400` with an `error` string.
 
@@ -469,9 +490,9 @@ Generic routing errors are:
 | Missing body or `ability` | `400` (body may be absent). |
 | Unknown ability/action | `422`, `{"errors":{"ability":["invalid"]}}`. |
 | `cleaning.start` missing or null `runs` | `422`, `{"errors":{"missing_params":["runs"]}}`. |
-| Ability raises unexpectedly | `503`, `{"message":string}` containing an internal traceback. |
+| Unexpected command failure | `503`, `{"message":string}` with diagnostic text. |
 
-Malformed top-level field types can fail before the protected ability call and make the client drop the request without a response. Servers MUST validate their command bodies locally and MUST NOT rely on the robot's traceback response as input validation.
+Malformed top-level field types may result in no response. Servers MUST validate their command bodies locally and MUST NOT rely on the robot's traceback response as input validation.
 
 ## 7. Robot-to-server services
 
@@ -542,12 +563,12 @@ The state fields are:
 | `details.base_type` | `unknown`, `standard`, or `cleaning_center`. |
 | `details.quickboost_estimate` | Signed integer target charge percentage; `-1` means no estimate. |
 | `cleaning_center.base_error` | `null`, `comm_error`, `critical_error`, or `perm_error`. |
-| `cleaning_center.bag_status` | Normally `bag_ok`, `no_bag`, `bag_half`, or `bag_full`; the matched IPC layer emits `NULL` for an unclassified cleaning-center error status. |
+| `cleaning_center.bag_status` | Normally `bag_ok`, `no_bag`, `bag_half`, or `bag_full`; `bag_status` may be `NULL` for an unclassified cleaning-center error status. |
 | `cleaning_center.is_extracting` | Boolean. |
 | `autonomy_states` | `{}` until data is available; otherwise contains Boolean `started_on_base` and dynamic state-name keys whose values are signed integer timestamps (`-1` means unseen). |
 | `ability` | Always `state.show` in the event; absent from a direct `state.show` response. |
 
-Tron removes `routine_cleaning_start`, `routine_cleaning_start_offbase_error`, and `routine_cleaning_start_low_battery_error` from `errors` before sending state. If no errors remain, it sends `errors:null`. The workstation dummy supplies a reduced state object, and other robot IPC builds may add fields; a server MUST preserve unknown fields.
+The `errors` field excludes `routine_cleaning_start`, `routine_cleaning_start_offbase_error`, and `routine_cleaning_start_low_battery_error`. When no errors remain, `errors` is `null`. The server MUST preserve unknown state fields.
 
 `robots.error_codes` is an event sent once when an alert code newly appears. It MUST NOT receive a response. Its body always contains all three fields:
 
@@ -587,7 +608,7 @@ The server MUST dispatch the notification and MUST NOT send a response. `message
 | Persistent localization fails and `force_floorplan` is true | `persistent_relocalization_fail_clean` | `null` |
 | Persistent localization fails and `force_floorplan` is false | `persistent_relocalization_fail_cancel` | `null` |
 
-Other newly appearing alerts with severity `error` or `critical` use their alert `code` as `message_code`. `swu_error_low_battery`, `picked_up`, `dustbin_missing`, and `busy_charging` never generate `robots.notify`. For error-derived notifications, Tron removes `code` and `severity` from the error object and sends any remaining members as `payload`; if none remain, it sends `null`.
+Other newly appearing alerts with severity `error` or `critical` use their alert `code` as `message_code`. `swu_error_low_battery`, `picked_up`, `dustbin_missing`, and `busy_charging` never generate `robots.notify`. For error notifications, `payload` contains the alert fields other than `code` and `severity`, or `null` if none remain.
 
 ### 7.2 Linking and firmware
 
@@ -599,11 +620,11 @@ Other newly appearing alerts with severity `error` or `critical` use their alert
 {"type":"response","id":"<same-id>","code":200,"body":{"url":"https://downloads.example/fw.bin"}}
 ```
 
-Any non-`200` code means no update. The URL MUST support HTTP GET, and its basename becomes the local filename. The client does not verify an artifact hash or HTTP status, so a production server SHOULD use authenticated HTTPS and an artifact format verified by the robot installer.
+Any non-`200` code means no update. The URL MUST support HTTP GET. Production servers SHOULD use authenticated HTTPS and serve a compatible, verifiable update artifact.
 
 ### 7.3 Map creation
 
-The robot sends `maps.create` when its IPC layer reports a `map_available` event (a completed or interrupted cleaning that produced map data). The client copies that internal event unchanged except for `map`: the wire `map` object contains exactly `origin`, `rank_binary`, and `real_binary`, and the robot-internal `local_path` is never sent. Any other top-level fields the IPC build adds are passed through, so the server MUST preserve unknown fields. The client reads the two binaries from `<map.local_path>/<tstamp>_rank_<rank_uuid>.pgm.nz` and `<tstamp>_real_<rank_uuid>.pgm.nz`, where `tstamp` is `timing.end` reformatted as `YYYY-MM-DD_HH-MM-SS`; a received upload therefore always carries a parseable UTC `timing.end`, and a map event without one — or one whose files are missing — fails locally and is never sent. Its body is:
+The robot sends `maps.create` after a completed or interrupted cleaning that produced map data. The `map` object contains exactly `origin`, `rank_binary`, and `real_binary`. The `timing.end` field contains a UTC timestamp. The server MUST preserve unknown top-level fields.
 
 ```json
 {
@@ -664,23 +685,7 @@ Return `201` with a mandatory Boolean:
 {"type":"response","id":"<same-id>","code":201,"body":{"floorplan":false}}
 ```
 
-When `floorplan` is true, the client immediately promotes the uploaded maps on the robot with a local IPC call built as follows. This call is not sent to the server, and its result is neither reported to nor retried with the server.
-
-```json
-{
-  "ability": "maps.promote_floorplan",
-  "rank_uuid": "<the upload's rank_uuid>",
-  "rank_binary": "<the uploaded map file, re-encoded>",
-  "real_binary": "<the uploaded map file, re-encoded>",
-  "old_rank_uuid": null,
-  "base": {"x": 20, "y": 200, "dir": 45.0},
-  "date_created": "<the upload's timing.end>",
-  "nogo_track": null,
-  "cleaning_tracks": []
-}
-```
-
-`base` is copied from the upload's `robot.base`, and `date_created` is the run's `timing.end`, not the promotion time. Other response codes are treated as upload failure. A `201` response missing `body.floorplan` raises an exception in the client.
+When `floorplan` is `true`, the robot promotes the uploaded map without a separate server command. The server receives no confirmation of promotion. A `201` response requires `body.floorplan`. Other response codes indicate upload failure.
 
 ### 7.4 Log upload transaction
 
@@ -781,8 +786,6 @@ An implementation is compatible when automated tests demonstrate that it:
 11. cleanly handles heartbeat, close, invalid JSON, timeout, and abrupt disconnect;
 12. reconnects a robot after `utilities.switch_env` without treating it as a new identity.
 
-## 10. Source-of-truth limitations
+## 10. Compatibility across versions
 
-The wire behavior and the robot-originated service contracts are those of the robot's client, Tron. The passthrough command structures and real-robot state/map response structures additionally follow the matching external `lego_python.robot_tron_if` implementation for the ability versions the client is configured with. That dependency is not part of the client and can vary by robot/vendor image.
-
-The client comes with no protocol tests, dependency manifests, or server code. Implementations SHOULD preserve unknown response/event fields and SHOULD capture real client/server transcripts as regression fixtures before claiming production parity with a particular firmware image.
+Command support and response fields may vary by vendor, firmware, and ability version. Servers SHOULD preserve unknown response and event fields and test compatibility against recorded protocol exchanges for each supported version.
