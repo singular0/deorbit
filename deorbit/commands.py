@@ -191,15 +191,16 @@ def scheduling(action: str, number: str, event: str) -> tuple[str, dict]:
 
 
 def restored(before: object, after: object, track_uuid: str, was: str, mode: str) -> list[tuple[str, dict]]:
-    """What puts back the cleaning modes a robot changed in its schedule as it took the zone ``track_uuid`` anew, or a ``ValueError`` for an event that cannot be sent back.
+    """What gives the scheduled runs of the zone ``track_uuid`` the cleaning modes they are to have once a robot took it anew, or a ``ValueError`` for an event that cannot be sent back.
 
-    Saving a zone may give every scheduled run of it the zone's mode (section
-    6.3 of the spec), though each run has one of its own. ``before`` and
-    ``after`` are what ``scheduling.show`` gave on either side of that, and the
-    zone's mode went from ``was`` to ``mode``. A run that had the zone's mode
-    and has its new one followed it, and is left so; any other whose mode
-    changed gets its own again. An event that was changed otherwise meanwhile,
-    in its runs or their zones, is let be.
+    Saving a zone gives every scheduled run of it the zone's mode or leaves
+    them all as they are, going by the mode of one of them, and which one is
+    not said (section 6.3 of the spec), though each run has one of its own.
+    ``before`` and ``after`` are what ``scheduling.show`` gave on either side
+    of that, and the zone's mode went from ``was`` to ``mode``. A run that had
+    the zone's mode is to have its new one, and any other its own, whichever
+    the robot did. An event that was changed otherwise meanwhile, in its runs
+    or their zones, is let be.
     """
     earlier = {event.get("id"): event for event in _events(before) if isinstance(event.get("id"), str)}
     changes = []
@@ -212,8 +213,9 @@ def restored(before: object, after: object, track_uuid: str, was: str, mode: str
             continue
         given = [*event["command"]["runs"]] if runs else []
         for n, ((zone, now), (_, own)) in enumerate(zip(runs, had)):
-            if zone == track_uuid and now != own and (own, now) != (was, mode):
-                given[n] = {**given[n], "settings": {**given[n]["settings"], "mode": own}}
+            due = mode if own == was else own
+            if zone == track_uuid and now != due:
+                given[n] = {**given[n], "settings": {**given[n]["settings"], "mode": due}}
         if runs and given != event["command"]["runs"]:
             # What the spec gives an event, without what ``show`` adds to its command.
             sent = {name: event.get(name) for name in ("id", "enabled", "days", "time")}

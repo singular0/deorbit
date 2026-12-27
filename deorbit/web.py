@@ -199,6 +199,8 @@ class Web:
         self._connections: set[asyncio.Task] = set()
         # The maps a robot is being asked to keep as a floor plan, by robot and id, once for each time it is.
         self._making: list[tuple[RobotId, int]] = []
+        # The UUID of a new zone that a robot may keep though it did not say so, by robot and floor plan.
+        self._unsure_zones: dict[tuple[RobotId, str], str] = {}
 
     @property
     def port(self) -> int:
@@ -422,7 +424,7 @@ class Web:
         asked = parse_qs(query)
         robot = _named(asked)
         action, rank_uuid, track_uuid = (asked.get(key, [""])[0] for key in ("action", "rank_uuid", "track_uuid"))
-        uploaded, was = None, None
+        uploaded, was, new = None, None, False
         if action in ("zone", "nogo"):
             # A track is drawn on the map its floor plan was made of, so the floor plan has to be one the
             # server had the robot keep, and the map one the database still has.
@@ -441,7 +443,7 @@ class Web:
                 # Each zone the page shows has a colour of its own, of which there are as many as a floor plan may have zones.
                 if len(known) >= ZONES_MAX:
                     return 400, _JSON, _json({"error": f"the floor plan has {ZONES_MAX} zones, the most it may have"})
-                track_uuid = str(uuid.uuid4())
+                new = True
             elif track_uuid not in known:
                 return 404, _JSON, _json({"error": "no such zone of that floor plan in the database"})
             else:
@@ -449,16 +451,25 @@ class Web:
         try:
             # The zone or the lines come as JSON in the query, as an event of a schedule does, and are checked whole before anything is sent.
             given = asked.get("zone" if action == "zone" else "lines", [""])[0]
+            if new:
+                # One that the robot may keep unknown to the server is replaced by the next, which has its UUID.
+                track_uuid = self._unsure_zones.get((robot, rank_uuid)) or str(uuid.uuid4())
             ability, params, kept = track(action, rank_uuid, track_uuid, given, uploaded)
         except ValueError as exc:
             return 400, _JSON, _json({"error": str(exc)})
         # As with a floor plan, what the robot accepts here is all the server knows of the tracks it has.
         if kept is None:
+            # A robot answers 422 for a track it does not have, as when it dropped it and its answer was lost, so
+            # that one is gone too.
             noted = partial(self._store.delete_tracks, robot, params["tracks"])
-        else:
-            noted = partial(self._store.save_track, robot, rank_uuid, track_uuid, *kept)
+            return await self._call(robot, ability, params, noted, done=(200, 422))
+        noted = partial(self._store.save_track, robot, rank_uuid, track_uuid, *kept)
         session = self._sessions.get(robot)
-        if was is None or session is None:
+        if session is None:
+            return await self._call(robot, ability, params, noted)
+        if new:
+            return await self._add_zone(robot, rank_uuid, track_uuid, ability, params, noted)
+        if was is None:
             return await self._call(robot, ability, params, noted)
         # A zone that is changed may take the modes of its scheduled runs with it, so the schedule is read before and
         # what was lost of it is put back after (section 6.3 of the spec).
@@ -468,13 +479,37 @@ class Web:
         except TimeoutError:
             before = None
 
-        async def then() -> dict[str, object]:
-            kept_modes = await self._restore(session, before, track_uuid, was, kept[2])
+        async def then(code: object) -> dict[str, object]:
+            # With a 500 the zone stays as it was in the database, and so do its runs, for the change to be asked for again.
+            kept_modes = await self._restore(session, before, track_uuid, was, kept[2] if code == 200 else was)
             if not kept_modes:
                 log.warning("[%s] the modes of the scheduled runs of zone %s may have changed", robot, track_uuid)
             return {"modes_kept": kept_modes}
 
         return await self._call(robot, ability, params, noted, then)
+
+    async def _add_zone(
+        self, robot: RobotId, rank_uuid: str, track_uuid: str, ability: str, params: dict, noted: Callable[[], bool]
+    ) -> tuple[int, str, bytes]:
+        """Have a robot keep a new zone, and remember its UUID for the next one of the floor plan until the robot is known to have it.
+
+        A robot that did not say so may keep it all the same (section 6.3 of
+        the spec), and nothing would ever name it again.
+        """
+        plan, added = (robot, rank_uuid), False
+        # Taken out meanwhile, so that two zones added at once are two.
+        self._unsure_zones.pop(plan, None)
+
+        def note() -> bool:
+            nonlocal added
+            added = noted()
+            return added
+
+        try:
+            return await self._call(robot, ability, params, note)
+        finally:
+            if not added:
+                self._unsure_zones[plan] = track_uuid
 
     async def _shown(self, session: Session) -> dict | None:
         """The schedule as the robot gives it, or ``None`` when it does not."""
@@ -576,12 +611,14 @@ class Web:
         ability: str,
         params: dict,
         noted: Callable[[], bool] | None = None,
-        then: Callable[[], Awaitable[dict[str, object]]] | None = None,
+        then: Callable[[object], Awaitable[dict[str, object]]] | None = None,
+        done: tuple[int, ...] = (200,),
     ) -> tuple[int, str, bytes]:
         """Invoke an ability on a robot's live session, and answer with what the robot said or why it said nothing.
 
-        ``noted`` writes to the database what the robot has done once it accepts, and says whether that was written.
-        ``then`` is what else that takes of the robot, whether or not it was, and gives fields to add to the answer.
+        ``noted`` writes to the database what the robot has done once it answers with a code of ``done``, and says
+        whether that was written. ``then`` is what else that takes of the robot, whether or not it was, and gives fields
+        to add to the answer; it is given the robot's code, 200 or the 500 that may follow a change made in part.
         """
         session = self._sessions.get(robot)
         if session is None:
@@ -593,10 +630,9 @@ class Web:
             return 504, _JSON, _json({"error": f"the robot did not answer within {_COMMAND_TIMEOUT:g} s"})
         except OSError as exc:  # the session ended first
             return 502, _JSON, _json({"error": f"no answer from the robot: {describe(exc)}"})
-        # The spec gives each ability that is noted one code for success, and this is it.
-        accepted = answer.get("code") == 200
-        saved = noted is None or not accepted or noted()
-        more = await then() if then is not None and accepted else {}
+        code = answer.get("code")
+        saved = noted is None or code not in done or noted()
+        more = await then(code) if then is not None and code in (200, 500) else {}
         if not saved:
             return 503, _JSON, _json({"error": "the robot accepted it, but that could not be saved to the database"})
         try:

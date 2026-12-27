@@ -2525,7 +2525,9 @@ function drawTrack(mine, title, edit, build, wide = false) {
  * floor plan, or to drop a track, as `more` says, and say in a toast how that
  * went. The view's `tracks` holds whether an answer is waited for, and one is
  * asked at a time. Once the robot accepts, the popover is shut and the
- * keyboard goes to the button `back` names.
+ * keyboard goes to the button `back` names. A robot that has no such track to
+ * drop (422) is as good as one that dropped it, and one that answers 500 may
+ * have made the change, or a part of it (section 6.3).
  */
 async function askTracks(mine, label, more, back) {
   const job = mine.tracks;
@@ -2535,17 +2537,21 @@ async function askTracks(mine, label, more, back) {
   const address = `api/track?${new URLSearchParams({ ...mine.robot, ...more })}`;
   const [status, answer] = await ask(address, new AbortController(), TRACK_TIMEOUT_MS, 'POST');
   job.waiting = false;
-  const went = outcome(label, status, answer);
+  const code = status === 200 ? answer.code : null;
+  const went = more.action === 'delete' && code === 422
+    ? { tone: 'good', text: `${label}: the robot did not have it any more` }
+    : outcome(label, status, answer);
+  if (code === 500) went.text += '; it may have made the change all the same, so try again';
   report(mine, 'tracks', went);
   // The server puts back the modes the robot changed in its schedule with the zone, and says where it could not.
-  if (went.tone === 'good' && answer.modes_kept === false) {
+  if (status === 200 && answer.modes_kept === false) {
     report(mine, 'schedule', {
       tone: 'bad',
       text: `${label}: the robot may have changed the mode of scheduled events that clean this zone; check the schedule`,
     });
   }
   if (mine !== view) return;
-  if (UNSURE.has(status)) mine.schedule.asked = null;
+  if (UNSURE.has(status) || code === 500) mine.schedule.asked = null;
   if (went.tone !== 'good') {
     drawRobot(mine);
     return;

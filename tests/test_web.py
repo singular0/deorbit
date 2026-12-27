@@ -2555,7 +2555,7 @@ class TrackTests(WebTestCase):
         status, told = await sending
         self.assertEqual((status, told["code"], told["modes_kept"]), (200, 200, True))
 
-        # Where nothing was changed, or no event cleans the zone, nothing is put back: the robot is sent no more than this.
+        # Where nothing was changed and the zone keeps its mode, or no event cleans it, nothing is put back: the robot is sent no more than this.
         for shown in (before, self.schedule(("3", [(other, "auto")]))):
             sending = asyncio.create_task(self.command(target))
             await self.reply(robot, "scheduling.show", shown)
@@ -2564,6 +2564,73 @@ class TrackTests(WebTestCase):
                 await self.reply(robot, "scheduling.show", shown)
             self.assertIs((await sending)[1]["modes_kept"], True)
         self.assertEqual((await robot.request("firmware.check", {}, "last"))["id"], "last")
+
+    async def test_run_follows_its_zone_where_the_robot_left_it_behind(self) -> None:
+        await self.start()
+        self.server.store.save_track(self.ROBOT, self.PLAN, self.ELSE, "cleaning", "Hall", "eco", [[0, 0], [1, 0], [0, 1]])
+        robot, _ = await self.login()
+        # The robot went by event 2, which has the zone's new mode already, and changed none.
+        shown = self.schedule(("1", [(self.ELSE, "eco")]), ("2", [(self.ELSE, "turbo")]), ("3", [(self.ELSE, "max")]))
+        sending = asyncio.create_task(self.command(self.zone({**self.KITCHEN, "cleaning_mode": "turbo"}, self.ELSE)))
+        await self.reply(robot, "scheduling.show", shown)
+        await self.reply(robot, "maps.save_track")
+        await self.reply(robot, "scheduling.show", shown)
+        event = (await self.reply(robot, "scheduling.update"))["event"]
+        self.assertEqual((event["id"], event["command"]["runs"][0]["settings"]["mode"]), ("1", "turbo"))
+        self.assertIs((await sending)[1]["modes_kept"], True)
+
+    async def test_change_of_a_zone_that_failed_in_part(self) -> None:
+        await self.start()
+        self.server.store.save_track(self.ROBOT, self.PLAN, self.ELSE, "cleaning", "Hall", "eco", [[0, 0], [1, 0], [0, 1]])
+        kept = await self.tracks()
+        robot, _ = await self.login()
+        target = self.zone({**self.KITCHEN, "cleaning_mode": "max"}, self.ELSE)
+        before = self.schedule(("1", [(self.ELSE, "eco")]), ("2", [(self.ELSE, "turbo")]))
+        after = self.schedule(("1", [(self.ELSE, "max")]), ("2", [(self.ELSE, "turbo")]))
+        # The zone is as it was in the database, so the run that had its mode has that again.
+        sending = asyncio.create_task(self.command(target))
+        await self.reply(robot, "scheduling.show", before)
+        await self.reply(robot, "maps.save_track", code=500)
+        await self.reply(robot, "scheduling.show", after)
+        event = (await self.reply(robot, "scheduling.update"))["event"]
+        self.assertEqual((event["id"], event["command"]["runs"][0]["settings"]["mode"]), ("1", "eco"))
+        status, told = await sending
+        self.assertEqual((status, told["code"], told["modes_kept"]), (200, 500, True))
+        self.assertEqual(await self.tracks(), kept)
+        # And the page is told where that failed too.
+        sending = asyncio.create_task(self.command(target))
+        await self.reply(robot, "scheduling.show", before)
+        await self.reply(robot, "maps.save_track", code=500)
+        with self.assertLogs("deorbit", "WARNING"):
+            await self.reply(robot, "scheduling.show", code=503)
+            status, told = await sending
+        self.assertEqual((status, told["code"], told["modes_kept"]), (200, 500, False))
+
+    async def test_new_zone_a_robot_may_have_kept_is_replaced_by_the_next(self) -> None:
+        await self.start()
+        robot, _ = await self.login()
+        target = self.zone(self.KITCHEN)
+        request, told = await self.answered(robot, target, {"code": 500, "body": {}})
+        self.assertEqual(told, (200, {"ability": "maps.save_track", "code": 500, "body": {}}))
+        self.assertEqual(await self.tracks(), [])
+        unsure = self.sent(request)["track_uuid"]
+        # Nor is it known of a robot that does not answer. One refused here is not asked of the robot, and changes nothing of that.
+        with mock.patch.object(web, "_COMMAND_TIMEOUT", 0.05), self.assertLogs("deorbit", "WARNING"):
+            sending = asyncio.create_task(self.command(target))
+            self.assertEqual(self.sent(await robot.recv())["track_uuid"], unsure)
+            self.assertEqual((await sending)[0], 504)
+        self.assertEqual((await self.command(self.zone({**self.KITCHEN, "name": ""})))[0], 400)
+        # Two that are asked for at once are two, and once the robot has it the UUID is not given again.
+        sending = [asyncio.create_task(self.command(target)) for _ in range(2)]
+        requests = [await robot.recv() for _ in sending]
+        for request in requests:
+            await robot.send({"type": "response", "id": request["id"], **self.DONE})
+        await asyncio.gather(*sending)
+        request, _ = await self.answered(robot, target, self.DONE)
+        given = [self.sent(each)["track_uuid"] for each in (*requests, request)]
+        self.assertIn(unsure, given)
+        self.assertEqual(len(set(given)), 3)
+        self.assertCountEqual([row[0] for row in await self.tracks()], given)
 
     async def test_modes_that_may_not_have_been_kept_are_told_of(self) -> None:
         await self.start()
@@ -2613,6 +2680,12 @@ class TrackTests(WebTestCase):
         upper = self.ELSE.upper()
         request, _ = await self.answered(robot, f"{self.BOARD1}&action=delete&track_uuid={upper}", self.DONE)
         self.assertEqual(request["body"]["tracks"], [upper])
+        # One the robot does not have, having dropped it when its answer was lost, is gone from here too, but not one it may still have.
+        store.save_track(self.ROBOT, self.PLAN, self.ELSE, "cleaning", "Hall", "eco", [0, 0, 1, 1])
+        for code, left in ((500, [self.ELSE, self.PLAN]), (422, [self.PLAN])):
+            _, told = await self.answered(robot, f"{self.BOARD1}&action=delete&track_uuid={self.ELSE}", {"code": code, "body": {}})
+            self.assertEqual(told, (200, {"ability": "maps.delete_track", "code": code, "body": {}}))
+            self.assertEqual([row[0] for row in await self.tracks()], left)
         # A floor plan that the robot drops takes its tracks with it.
         await self.answered(robot, f"/api/floorplan?vendor=n&serial=board1&action=demote&rank_uuid={self.PLAN}", self.DONE)
         self.assertEqual(await self.tracks(), [])
@@ -2792,6 +2865,8 @@ class TrackTests(WebTestCase):
                              ({}, {"code": None, "body": None})):
             for target, ability in ((self.zone(self.KITCHEN, self.ELSE), "save"), (self.lines([[0, 0, 1, 1]]), "save"),
                                     (f"{self.BOARD1}&action=delete&track_uuid={self.ELSE}", "delete")):
+                if ability == "delete" and answer.get("code") == 422:
+                    continue  # which says that the robot does not have it
                 with self.subTest(answer=answer, target=target):
                     self.assertEqual((await self.answered(robot, target, answer))[1], (200, {"ability": f"maps.{ability}_track", **told}))
                     self.assertEqual(await self.tracks(), before)

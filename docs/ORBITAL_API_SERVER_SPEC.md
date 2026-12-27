@@ -39,7 +39,7 @@ Normal payloads are UTF-8 encoded JSON objects. Two one-byte control payloads ar
 
 The length prefix for either control frame is therefore `00 00 00 01`. The server MUST handle partial TCP/TLS reads and multiple frames in one read. It SHOULD send the prefix and payload together to avoid interoperability problems with fragmented headers. A zero-length frame MUST NOT be sent.
 
-Writes on one connection MUST be serialized. Set a configurable frame limit large enough for both Base64 map fields and the JSON envelope. Each binary of N bytes needs 4 × ceil(N / 3) Base64 characters. No smaller application limit is negotiated. Reject oversized frames before allocating the payload.
+The four-byte unsigned length can represent up to 4,294,967,295 payload bytes. This is a framing ceiling only. The protocol advertises no device capacity. Serialize writes on each connection and reject oversized frames before allocating the payload. Size the server limit for the entire UTF-8 JSON envelope, including every map and track. Each compressed binary of N bytes adds 4 × ceil(N / 3) Base64 characters before JSON overhead.
 
 ## 4. Session lifecycle and login
 
@@ -98,11 +98,11 @@ For 17-character Neato robot serials, count positions from 1 and include both en
 
 For example, the synthetic serial `XXXXN2AB12XXXXXXX` yields D10 and model code `N212`. Leave the commercial model unknown for unrecognized codes or unsupported serial formats.
 
-Neither login nor `info.robot` reports the hardware platform. The protocol defines no mapping from vendor or commercial model to platform. Leave the platform unknown unless independently verified.
+Login, `info.robot` and `info.abilities` expose no board platform ID or per-action capability flags. The serial-derived model code identifies a product variant. It does not establish the board platform. Keep that field unknown unless a separate, verified device record supplies it.
 
 `info.abilities` reports ability versions. A reported version does not guarantee support for every action in that group. Refresh this information after firmware changes. For an unfamiliar version, use only actions whose compatibility has been established. Use verified device capabilities for optional features.
 
-**Sound settings.** Send `settings.sounds` and `settings.set_sounds` only when support is confirmed for the device.
+**Optional features.** A robot advertising `settings` version `1.1.0` can still return `503` on a sound command. Enable `settings.sounds` and `settings.set_sounds` only for devices with confirmed support. A single `503` is insufficient to classify the platform or permanently disable a capability. Avoid using a settings change as a discovery probe.
 
 ## 5. Authenticated message envelope
 
@@ -285,13 +285,17 @@ The other cleaning/state controls have no fields beyond `ability` unless stated:
 }
 ```
 
-`started_by` is `app`, `button`, `schedule`, or `internal`; `cleaning_type` is `non_persistent`, `persistent`, or `zone`; and run `state` is `not_started`, `done`, `in_progress`, `not_reachable`, `canceled`, `paused`, `suspend_charging`, or `error`. `floorplan_uuid`, `track_uuid`, `track_name`, and each `end` may be `null`. Timing counters are integer seconds, `area` is numeric, and `pickup_count` is an integer. For a run that has yet to start, `timing.start` may be `1970-01-01T00:00:00Z`. The unit of `area` is unconfirmed.
+`started_by` is `app`, `button`, `schedule`, or `internal`; `cleaning_type` is `non_persistent`, `persistent`, or `zone`; and run `state` is `not_started`, `done`, `in_progress`, `not_reachable`, `canceled`, `paused`, `suspend_charging`, or `error`. `floorplan_uuid`, `track_uuid`, `track_name`, and each `end` may be `null`. Timing counters are integer seconds, `area` is numeric, and `pickup_count` is an integer. For a run that has yet to start, `timing.start` may be `1970-01-01T00:00:00Z`. On firmware 1.7.0-2933, interpret `stats.area` as cleaned area in square metres (m²) for both `cleaning.show` and `maps.create`.
 
 ### 6.2 Scheduling commands
 
 On firmware 1.7.0-2933, `scheduling.add` and `scheduling.update` both create or replace an entire event. Omit `event.id` to allocate an ID. A supplied decimal string replaces the event and its runs if it exists, or creates an event with that ID otherwise. Success returns `200` with `{}`. Retrieve allocated IDs with `scheduling.show`. After an uncertain result, check the schedule before repeating a creation request.
 
-Times use the robot’s local time zone. Behavior during skipped or repeated daylight-saving times and maximum event and run counts are unspecified. On this firmware, `scheduling.show.enabled` is always `true`. Use each event’s `enabled` flag to determine whether it is active.
+Times use the robot’s local time zone. On firmware 1.7.0-2933, `scheduling.show.enabled` is always `true`. Use each event’s `enabled` flag to determine whether it is active.
+
+**Clock changes.** A scheduled wall time skipped by the spring transition is excluded from that day’s valid occurrences. For a repeated autumn time, the scheduler selects the standard-time occurrence when scheduling ahead. For example, in `Europe/London`, a Sunday 01:30 event evaluated at midnight is skipped on 29 March 2026 and targets the second 01:30 (GMT) on 25 October 2026. Avoid promising exact execution if the robot restarts or its clock changes during the repeated hour.
+
+The API advertises no maximum event count or number of runs per event or immediate cleaning. Do not assume unlimited capacity. See section 11.
 
 ```json
 {
@@ -412,13 +416,17 @@ On firmware 1.7.0-2933, `date_created` MUST be a valid UTC timestamp. It may dif
 }
 ```
 
-`tracks` MUST be a non-empty array, all tracks MUST use the same currently promoted `rank_uuid`, and every item requires all six shown fields. `type` is `cleaning` or `no-go`. A cleaning track requires a non-null `track_name` and a valid `cleaning_mode`; a no-go track conventionally uses `null` for both fields. Success is `200` with `{}`, a malformed structure returns `400`, and an unknown floor plan or invalid stored data returns `422`.
+`tracks` MUST be a non-empty array, all tracks MUST use the same currently promoted `rank_uuid`, and every item requires all six shown fields. `type` is `cleaning` or `no-go`. A cleaning track requires a non-null `track_name` and a valid `cleaning_mode`; a no-go track conventionally uses `null` for both fields. Success is `200` with `{}`, a malformed structure returns `400`, and an empty array, a missing or unpromoted plan, or mixed plan IDs return `422`.
 
-On firmware 1.7.0-2933, a successful save can still leave an unusable track. Validate Base64, dimensions and raster format before sending (section 6.3.1). Reusing a track UUID replaces that track. A new no-go track replaces the previous one for that floor plan. No-go tracks accept non-null names and modes, but clients should send `null` for both. Use distinct UUIDs within a batch. Duplicate handling and rollback on partial failure are unspecified.
+On firmware 1.7.0-2933, a successful save can still leave an unusable track. Validate Base64, dimensions and raster format before sending (section 6.3.1). Reusing a track UUID replaces that track. Treat UUIDs as unique across all plans on one robot. Submit at most one no-go track per batch. It replaces the previous no-go track for the plan. Send `null` for its name and mode.
 
-**Scheduled modes.** Saving a zone can overwrite `settings.mode` on all scheduled runs for that zone with the submitted `cleaning_mode`, even on a rename or shape change. If scheduled modes disagree, preservation of individual modes is unpredictable. Save a copy of the schedule first, then refresh `scheduling.show` and restore any changed modes with `scheduling.update`.
+**Repeated IDs on save.** A repeated `track_uuid` in `maps.save_track` need not produce a validation error. A successful batch can retain the last entry’s name and type, but the resulting raster and schedule changes are not guaranteed to match that entry. Resolve conflicts before sending and submit each UUID once.
 
-`maps.delete_track` takes `tracks`, an array of existing track UUID strings. Send a non-empty array of distinct IDs. Empty-array behavior is unspecified. Success returns `200` with `{}`. An unknown UUID returns `422` with `{}`. Deleted zones disappear from scheduled runs.
+**Partial failures.** Multi-track saves and deletes are not atomic. A save can change tracks before returning `500` on a schedule change. A delete can remove tracks before returning `422` or `500` on a later failure. Retain the prior definitions and intended changes, then check `scheduling.show` before retrying. This response alone cannot confirm track contents.
+
+**Scheduled modes.** Saving a zone compares the submitted `cleaning_mode` with one scheduled mode for its UUID. A mismatch replaces the mode on every matching scheduled run. A match leaves those runs unchanged. With differing modes, no precedence by day, event ID or array position is guaranteed. Even a rename can change schedules. Capture `scheduling.show` before saving, refresh it afterwards, and restore intended per-event modes with `scheduling.update`.
+
+`maps.delete_track` takes `tracks`, an array of existing track UUID strings. Success returns `200` with `{}`. On firmware 1.7.0-2933, an empty array succeeds without deleting anything. A duplicate or unknown UUID returns `422` with `{}` before any deletion, even if the other IDs are valid. Deleted zones disappear from scheduled runs.
 
 `maps.demote_floorplan` requires `rank_uuid` and returns `200` with `{}` even if the plan is absent or already demoted.
 
@@ -427,15 +435,17 @@ On firmware 1.7.0-2933, a successful save can still leave an unusable track. Val
 | Operation | Tracks after success | Scheduled runs |
 | --- | --- | --- |
 | Promote a new plan (`old_rank_uuid:null`) | Only the supplied tracks. Automatic promotion under section 7.3 starts without tracks. | Non-persistent runs become persistent on the new plan. |
-| Promote with an existing `old_rank_uuid` | Existing zones transfer to the new plan. Supplied zones are added or replaced. A null `nogo_track` removes the prior no-go track. | References to the old plan move to the new plan. |
+| Promote with an existing `old_rank_uuid` | Omitted zones transfer. A supplied zone with an existing UUID replaces its raster and clears its name. A new UUID adds a zone. The supplied no-go track replaces the old one, or `null` removes it. | References to the old plan move to the new plan. |
 | `maps.update_floorplan` | **All cleaning zones are deleted.** The no-go track transfers to the new plan. | Zone runs are removed. Remaining references move to the new plan. |
 | `maps.demote_floorplan` | The plan and its tracks are removed. | Affected routines are disabled and converted to non-persistent cleaning. |
+
+Promotion accepts no zone name or mode. To assign them after promotion, use `maps.save_track` with the same zone UUID and review scheduled modes as described above.
 
 When removal of zones leaves a routine without runs, the robot disables it and substitutes a whole-house run (`eco`, `normal`, no-go enabled while mapped). Check `scheduling.show` before re-enabling any affected routine. To preserve zones across `maps.update_floorplan`, retain their definitions and schedules beforehand, verify placement against the replacement map, then recreate the zones and restore the intended runs.
 
 #### 6.3.1 Track map files and floor-plan loading (firmware 1.7.0-2933)
 
-Map failures can occur when a run starts. A file that then fails to load raises the `pm_load_fail` alert (severity `error`), which reaches the server as a `robots.error_codes` event, a `robots.notify` message, and an entry in `peer.state` `errors` — not as a command failure; see the `cleaning.start` acknowledgment caveat in section 6.1. Consequently, a corrupt cleaning track breaks only runs that use its `track_id`, a corrupt no-go track breaks only runs with `nogo_enabled`, and corrupt rank/real maps break every persistent run on the floor plan; whole-floor runs do not load cleaning tracks at all.
+Map validation may fail only when a run starts. A `pm_load_fail` alert (severity `error`) can appear in `robots.error_codes`, `peer.state` and, subject to section 7.1, `robots.notify`. See section 6.1 for the meaning of the start acknowledgment. A corrupt zone affects runs using its `track_id`. A corrupt no-go track affects runs with `nogo_enabled`. A corrupt rank or real map affects every persistent run on that plan.
 
 Map file format verified on firmware 1.7.0-2933
 
@@ -446,12 +456,12 @@ Map file format verified on firmware 1.7.0-2933
 - The next line gives the maxval, and its range selects the layer kind. Byte-per-cell layers — the rank and real maps — require a maxval from 129 through 255 (the robot writes 255). The 16-bit layers used by **track maps** require a maxval from 32769 through 65536 (65535 is the value to write); their raster is two bytes per cell, little-endian. A file whose maxval fits neither range fails the load.
 - The raster begins one or two whitespace bytes (space or carriage return) after the maxval digits — the robot writes a single `\r`. A load fails, and the run later raises `pm_load_fail`, when any of these structural checks fails.
 - The first raster row in the file is the map's last row: x runs across a row and y runs upward, so the file's first row is the far end of the y axis and cell (0, 0) sits at (`origin_x`, `origin_y` + height × `resolution`) in millimetre space.
-- Rank cells are occupancy confidence: `128` is unseen, lower values are increasingly certain clear floor (`0` clearest), higher values increasingly certain obstacle (`255` a wall). Real-map cells use `0` for uncleaned, `3` and `4` for cleaned (together they sum to the run's `stats.area`), and `6` for a small square around the robot's trail; the two layouts are not interchangeable.
+- Rank cells are occupancy confidence: `128` is unseen, lower values are increasingly certain clear floor (`0` clearest), higher values increasingly certain obstacle (`255` a wall). Real-map cells use `0` for uncleaned, `3` and `4` for cleaned (each cell covers `(resolution / 1000)²` m² when resolution is in millimetres), and `6` for a small square around the robot's trail; the two layouts are not interchangeable.
 
 Track placement and content:
 
-- Tracks use the **real** map coordinate frame. A track’s width and height MUST therefore equal the floor plan's (2000×2000 on 1.7.0-2933), and its header SHOULD be that of the floor plan's `real_binary` — origin, resolution, and `alignment` — rather than of `rank_binary`, whose non-zero alignment belongs to the rotated rank frame, with only the maxval changed to the track file's `65535`.
-- Mark zone cells with the 16-bit value **1024** (`0x400`). No-go tracks use the same 16-bit format. The suggested no-go marking value of 1024 remains unverified.
+- Tracks use the **real** map coordinate frame. A track’s width and height MUST therefore equal the floor plan's (2000×2000 on 1.7.0-2933), and its header SHOULD be that of the floor plan's `real_binary` — origin, resolution, and `alignment` — rather than of `rank_binary`, whose non-zero alignment belongs to the rotated rank frame, with only the maxval changed to the track file's `65535`. At 2000 × 2000 cells the raw raster occupies 4,000,000 bytes for each 8-bit map and 8,000,000 bytes for each 16-bit track, excluding headers. Compressed sizes vary.
+- Mark cleaning-zone cells with the 16-bit value **1024** (`0x0400`, bytes `00 04`). No-go tracks share the 16-bit format. The no-go marking value remains unverified. A successful save does not confirm that the robot will enforce a boundary.
 - A zone must contain usable interior cells on cleanable floor.
 - On firmware 1.7.0-2933, `maps.save_track` accepted an 8-bit cleaning track with maxval `255`, but a zone run using it failed with `pm_load_fail`.
 
@@ -804,10 +814,26 @@ An implementation is compatible when automated tests demonstrate that it:
 16. distinguishes `"NULL"` from JSON `null` and preserves both where specified;
 17. verifies replacement of a floor plan with zones and a no-go track, including disabled routines and their new run lists;
 18. handles repeated map uploads and a subset of requested logs without duplicating records;
-19. respects mandatory-only firmware checks and distinguishes a download offer from an installed version.
+19. respects mandatory-only firmware checks and distinguishes a download offer from an installed version;
+20. checks that duplicate and unknown deletion IDs leave existing tracks intact and that an empty deletion succeeds on 1.7.0-2933.
 
 Use disposable fixtures or a simulator for tests that change maps, schedules, firmware or device settings.
 
 ## 10. Compatibility across versions
 
 Command support and response fields may vary by vendor, firmware, and ability version. Servers SHOULD preserve unknown response and event fields and test compatibility against recorded protocol exchanges for each supported version.
+
+## 11. Open compatibility questions
+
+The following points remain unresolved for the indicated devices or versions. They are excluded from the minimum conformance suite.
+
+| Priority | Question | Guidance pending confirmation |
+| --- | --- | --- |
+| High | Which 16-bit no-go value and line geometry reliably prevent crossing on each firmware? | Validate with a known working no-go file and a controlled navigation test. Do not infer enforcement from a command acknowledgment. |
+| High | Which commercial variants and firmware versions support sound controls, cleaning-center actions and vendor-specific commands? | Record verified support per device and version. No standard platform query is available. |
+| High | For duplicate IDs on save, which raster survives when entries differ in length or overwrite an existing zone? | Send distinct IDs. Do not depend on last-write behavior. |
+| Medium | What are the practical limits on events, runs, zones, tracks per batch and compressed payload sizes? | Measure per device and firmware. Keep transport limits separate from map dimensions. |
+| Medium | How do restarts, clock changes and simultaneous events affect execution around daylight-saving transitions? | Verify actual executions separately from the scheduled wall times. |
+| Low | Which requests and responses are supported for `utilities.light_ring` and `debug.send_map`? | Exclude until verified on the target device. |
+| Low | Which download redirects, interrupted transfers and service-specific timeout intervals are supported across versions? | Use direct downloads and respond within the budget in section 5. |
+| Low | Which additional alert codes and notification payloads can each version emit? | Preserve unfamiliar codes and fields. |
