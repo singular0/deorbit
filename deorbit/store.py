@@ -336,16 +336,23 @@ class Store:
             ("DELETE FROM maps WHERE vendor = ? AND serial = ? AND id = ?", where),
         ])
 
-    def save_floorplan(self, robot: RobotId, rank_uuid: str, map_id: int, replaced: str | None = None) -> bool:
+    def save_floorplan(
+        self, robot: RobotId, rank_uuid: str, map_id: int, replaced: str | None = None, nogo_uuid: str | None = None
+    ) -> bool:
         """Note that the robot keeps the map of that ``id`` as the floor plan ``rank_uuid``, in place of ``replaced`` when one is given, and say whether the file now has it so.
 
         A floor plan is promoted without zones and no-go lines, and one that
-        takes the place of another has those of that one, which a robot keeps
-        in effect for it (section 6.3). What one does with those the new floor
-        plan had, if it was one already, is not known, so they are not kept.
+        takes the place of another is handed the zones of that one (section
+        6.3). Its no-go lines are those of that one too where the robot was
+        sent them again, as the track ``nogo_uuid``, and else are gone. What a
+        robot does with those the new floor plan had, if it was one already, is
+        not known, so they are not kept.
         """
         where = (robot.vendor, robot.serial)
+        lines = "WHERE vendor = ? AND serial = ? AND rank_uuid = ? AND type = 'no-go'"
         moved = [] if replaced is None else [
+            (f"DELETE FROM tracks {lines}", (*where, replaced)) if nogo_uuid is None
+            else (f"UPDATE tracks SET track_uuid = ? {lines}", (nogo_uuid, *where, replaced)),
             # The rows stay, so a zone keeps its place among the floor plan's, and with it its colour on the page.
             ("UPDATE tracks SET rank_uuid = ? WHERE vendor = ? AND serial = ? AND rank_uuid = ?", (rank_uuid, *where, replaced)),
             ("DELETE FROM floorplans WHERE vendor = ? AND serial = ? AND rank_uuid = ?", (*where, replaced)),

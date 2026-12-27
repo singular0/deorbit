@@ -2026,9 +2026,10 @@ class FloorplanTests(WebTestCase):
         robot, _ = await self.login()
         target = f"{self.BOARD1}&action=update&map=1&old_rank_uuid={self.OLD}"
         request, told = await self.answered(robot, target, self.DONE)
-        self.assertEqual(told, (200, {"ability": "maps.update_floorplan", "code": 200, "body": {}}))
-        # The reduced structure of the spec, which has no tracks.
-        self.assertEqual(self.made(request), {"ability": "maps.update_floorplan", **self.PLAN, "old_rank_uuid": self.OLD})
+        self.assertEqual(told, (200, {"ability": "maps.promote_floorplan", "code": 200, "body": {}}))
+        # Not maps.update_floorplan, with which a robot deletes the zones of the old one.
+        self.assertEqual(self.made(request), {"ability": "maps.promote_floorplan", **self.PLAN, "old_rank_uuid": self.OLD,
+                                              "nogo_track": None, "cleaning_tracks": []})
         # The old one is no longer the robot's, and the other robot's of that name still is its own.
         self.assertEqual(await self.plans(), {MAP["rank_uuid"]: 1, self.ELSE: 8})
         self.assertEqual([row["rank_uuid"] for row in self.server.store.floorplans(self.OTHER)], [self.OLD])
@@ -2080,7 +2081,7 @@ class FloorplanTests(WebTestCase):
             ({"code": "200", "body": ["caf\u00e9"]}, {"code": "200", "body": ["caf\u00e9"]}),
             ({}, {"code": None, "body": None}),
         ):
-            for target, ability in ((self.PROMOTE, "promote"), (update, "update"), (demote, "demote")):
+            for target, ability in ((self.PROMOTE, "promote"), (update, "promote"), (demote, "demote")):
                 with self.subTest(answer=answer, ability=ability):
                     self.assertEqual((await self.answered(robot, target, answer))[1],
                                      (200, {"ability": f"maps.{ability}_floorplan", **told}))
@@ -2316,6 +2317,28 @@ class TrackTests(WebTestCase):
     def lines(self, lines: object, plan: str = PLAN) -> str:
         return f"{self.BOARD1}&action=nogo&rank_uuid={plan}&lines={quote(json.dumps(lines))}"
 
+    async def answered(self, robot: Robot, target: str, answer: dict, sent: tuple[str, ...] = WebTestCase.PAGE) -> tuple[dict, tuple[int, dict]]:
+        """As for any command, the robot having first given an empty schedule for a zone that is changed."""
+        if "&action=zone&" not in target or "&track_uuid=" not in target:
+            return await super().answered(robot, target, answer, sent)
+        sending = asyncio.create_task(self.command(target, sent))
+        await self.reply(robot, "scheduling.show", {"enabled": True, "events": []})
+        request = await robot.recv()
+        await robot.send({"type": "response", "id": request["id"], **answer})
+        status, told = await sending
+        if status == 200:
+            self.assertJustNow(told.pop("sent"))
+            # Which is said only of a change the robot accepted.
+            self.assertEqual(told.pop("modes_kept", None), True if answer.get("code") == 200 else None)
+        return request, (status, told)
+
+    async def reply(self, robot: Robot, ability: str, body: object = None, code: int = 200) -> dict:
+        """Have the robot answer the call that has to come next, and return what it was sent."""
+        request = await robot.recv()
+        self.assertEqual(request["body"]["ability"], ability)
+        await robot.send({"type": "response", "id": request["id"], "code": code, "body": {} if body is None else body})
+        return request["body"]
+
     def drawn(self, sent: dict) -> list[str]:
         """The cells of a track's binary, a line of text to each row: # for 1024 and . for 0. Its header is that of the floor plan's real_binary, but for the maxval."""
         file = zlib.decompress(base64.b64decode(sent["track_binary"], validate=True))
@@ -2471,6 +2494,108 @@ class TrackTests(WebTestCase):
         # As many as there may be.
         request, _ = await self.answered(robot, self.lines([[0, 0, 1, 1]] * LINES_MAX), self.DONE)
         self.assertEqual(self.sent(request)["track_uuid"], lines)
+
+    async def test_floor_plan_hands_its_tracks_to_the_one_in_its_place(self) -> None:
+        await self.start()
+        store = self.server.store
+        lines, old = str(uuid.uuid4()), self.PLAN
+        store.save_track(self.ROBOT, old, self.ELSE, "cleaning", "Hall", "eco", [[0, 0], [1, 0], [0, 1]])
+        store.save_track(self.ROBOT, old, lines, "no-go", None, None, [[0, 0, 4, 0]])
+        store.save_map(self.ROBOT, {**self.floor(), "rank_uuid": self.ELSE})
+        # And a map on which those lines cannot be drawn, being smaller.
+        small = base64.b64encode(zlib.compress(b"P5\n4 4\n255\r" + bytes(16))).decode()
+        store.save_map(self.ROBOT, {**MAP, "rank_uuid": lines, "map": {**MAP["map"], "rank_binary": small, "real_binary": small}})
+        robot, _ = await self.login()
+        before = await self.tracks()
+        update = f"/api/floorplan?vendor=n&serial=board1&action=update&old_rank_uuid={old}&map="
+        self.assertEqual(await self.command(update + "3"), (400, {"error": "lines[0][2] must be a whole number from 0 to 3"}))
+        # Not noted unless the robot accepts it.
+        await self.answered(robot, update + "2", {"code": 422, "body": {}})
+        self.assertEqual(await self.tracks(), before)
+        request, told = await self.answered(robot, update + "2", self.DONE)
+        self.assertEqual(told[0], 200)
+        sent = request["body"]
+        self.assertEqual((sent["ability"], sent["old_rank_uuid"], sent["cleaning_tracks"]), ("maps.promote_floorplan", old, []))
+        # The robot hands the zone on by itself, and is sent the lines again, as another track.
+        self.assertEqual(set(sent["nogo_track"]), {"track_uuid", "binary"})
+        again = sent["nogo_track"]["track_uuid"]
+        self.assertRegex(again, self.UUID4)
+        self.assertNotEqual(again, lines)
+        self.assertEqual(self.drawn({"track_binary": sent["nogo_track"]["binary"]}), ["#####" + "." * 15, *["." * 20] * 9])
+        self.assertEqual(await self.tracks(), [
+            (self.ELSE, self.ELSE, "cleaning", "Hall", "eco", [[0, 0], [1, 0], [0, 1]]),
+            (again, self.ELSE, "no-go", None, None, [[0, 0, 4, 0]]),
+        ])
+
+    def schedule(self, *events: tuple[str, list[tuple[str | None, str]]]) -> dict:
+        """What a robot gives as its schedule: events of an id and of runs, each of a zone and a mode."""
+        return {"enabled": True, "events": [
+            {"id": number, "enabled": True, "days": ["mon"], "time": "09:30", "command": {
+                "ability": "cleaning.start", "auto_localization": False, "force_floorplan": False,
+                "runs": [{"settings": {"mode": mode, "navigation_mode": "gentle"},
+                          "map": {"rank_id": self.PLAN, "track_id": zone, "nogo_enabled": True}} for zone, mode in runs],
+            }} for number, runs in events
+        ]}
+
+    async def test_modes_of_scheduled_runs_outlast_a_change_of_their_zone(self) -> None:
+        await self.start()
+        self.server.store.save_track(self.ROBOT, self.PLAN, self.ELSE, "cleaning", "Hall", "eco", [[0, 0], [1, 0], [0, 1]])
+        robot, _ = await self.login()
+        hall, other = self.ELSE, self.PLAN
+        before = self.schedule(("1", [(hall, "turbo"), (other, "max")]), ("2", [(hall, "eco")]), ("3", [(None, "auto")]), ("4", [(hall, "max")]))
+        target = self.zone({**self.KITCHEN, "cleaning_mode": "auto"}, hall)
+        sending = asyncio.create_task(self.command(target))
+        await self.reply(robot, "scheduling.show", before)
+        await self.reply(robot, "maps.save_track")
+        # All of the zone's runs were given its new mode. The run that had its old one goes with it; event 4 was taken away meanwhile.
+        await self.reply(robot, "scheduling.show", self.schedule(("1", [(hall, "auto"), (other, "max")]), ("2", [(hall, "auto")]), ("3", [(None, "auto")])))
+        sent = await self.reply(robot, "scheduling.update")
+        first = before["events"][0]
+        self.assertEqual(sent["event"], {**first, "command": {"ability": "cleaning.start", "runs": first["command"]["runs"]}})
+        status, told = await sending
+        self.assertEqual((status, told["code"], told["modes_kept"]), (200, 200, True))
+
+        # Where nothing was changed, or no event cleans the zone, nothing is put back: the robot is sent no more than this.
+        for shown in (before, self.schedule(("3", [(other, "auto")]))):
+            sending = asyncio.create_task(self.command(target))
+            await self.reply(robot, "scheduling.show", shown)
+            await self.reply(robot, "maps.save_track")
+            if shown is before:
+                await self.reply(robot, "scheduling.show", shown)
+            self.assertIs((await sending)[1]["modes_kept"], True)
+        self.assertEqual((await robot.request("firmware.check", {}, "last"))["id"], "last")
+
+    async def test_modes_that_may_not_have_been_kept_are_told_of(self) -> None:
+        await self.start()
+        self.server.store.save_track(self.ROBOT, self.PLAN, self.ELSE, "cleaning", "Hall", "eco", [[0, 0], [1, 0], [0, 1]])
+        robot, _ = await self.login()
+        target = self.zone(self.KITCHEN, self.ELSE)
+        before, after = (self.schedule(("1", [(self.ELSE, mode)])) for mode in ("turbo", "eco"))
+        odd = self.schedule(("1", [(self.ELSE, "eco")]))
+        odd["events"][0]["time"] = "9.30"
+        for replies in (
+            [("scheduling.show", {}, 503), ("maps.save_track", {}, 200)],
+            [("scheduling.show", before, 200), ("maps.save_track", {}, 200), ("scheduling.show", {}, 503)],
+            [("scheduling.show", before, 200), ("maps.save_track", {}, 200), ("scheduling.show", odd, 200)],
+            [("scheduling.show", before, 200), ("maps.save_track", {}, 200), ("scheduling.show", after, 200), ("scheduling.update", {}, 500)],
+        ):
+            with self.subTest(replies=replies), self.assertLogs("deorbit", "WARNING") as logs:
+                sending = asyncio.create_task(self.command(target))
+                for reply in replies:
+                    await self.reply(robot, *reply)
+                status, told = await sending
+                # The zone is changed all the same.
+                self.assertEqual((status, told["ability"], told["code"], told["modes_kept"]), (200, "maps.save_track", 200, False))
+                self.assertIn("may have changed", logs.output[-1])
+        # Nor is a robot waited for that gives no schedule.
+        with mock.patch.object(web, "_SCHEDULE_TIMEOUT", 0.05), self.assertLogs("deorbit", "WARNING"):
+            sending = asyncio.create_task(self.command(target))
+            self.assertEqual((await robot.recv())["body"]["ability"], "scheduling.show")
+            await self.reply(robot, "maps.save_track")
+            self.assertIs((await sending)[1]["modes_kept"], False)
+        _, _, script = await self.fetch("/app.js")
+        patience = int(re.search(r"^const TRACK_TIMEOUT_MS = (\d+);", script.decode(), re.M)[1])
+        self.assertGreater(patience, (web._COMMAND_TIMEOUT + 2 * web._SCHEDULE_TIMEOUT) * 1000)
 
     async def test_delete_names_the_track(self) -> None:
         await self.start()

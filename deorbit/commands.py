@@ -190,6 +190,59 @@ def scheduling(action: str, number: str, event: str) -> tuple[str, dict]:
     raise ValueError("action must be one of show, add, update, delete")
 
 
+def restored(before: object, after: object, track_uuid: str, was: str, mode: str) -> list[tuple[str, dict]]:
+    """What puts back the cleaning modes a robot changed in its schedule as it took the zone ``track_uuid`` anew, or a ``ValueError`` for an event that cannot be sent back.
+
+    Saving a zone may give every scheduled run of it the zone's mode (section
+    6.3 of the spec), though each run has one of its own. ``before`` and
+    ``after`` are what ``scheduling.show`` gave on either side of that, and the
+    zone's mode went from ``was`` to ``mode``. A run that had the zone's mode
+    and has its new one followed it, and is left so; any other whose mode
+    changed gets its own again. An event that was changed otherwise meanwhile,
+    in its runs or their zones, is let be.
+    """
+    earlier = {event.get("id"): event for event in _events(before) if isinstance(event.get("id"), str)}
+    changes = []
+    for event in _events(after):
+        number = event.get("id")
+        if not isinstance(number, str) or number not in earlier:
+            continue
+        runs, had = _cleaned(event), _cleaned(earlier[number])
+        if [zone for zone, _ in runs] != [zone for zone, _ in had]:
+            continue
+        given = [*event["command"]["runs"]] if runs else []
+        for n, ((zone, now), (_, own)) in enumerate(zip(runs, had)):
+            if zone == track_uuid and now != own and (own, now) != (was, mode):
+                given[n] = {**given[n], "settings": {**given[n]["settings"], "mode": own}}
+        if runs and given != event["command"]["runs"]:
+            # What the spec gives an event, without what ``show`` adds to its command.
+            sent = {name: event.get(name) for name in ("id", "enabled", "days", "time")}
+            sent["command"] = {"ability": event["command"].get("ability"), "runs": given}
+            changes.append(("scheduling.update", {"event": _event(sent, known=True)}))
+    return changes
+
+
+def scheduled(shown: object, track_uuid: str) -> bool:
+    """Whether an event of the schedule a robot gave cleans the zone ``track_uuid``."""
+    return any(zone == track_uuid for event in _events(shown) for zone, _ in _cleaned(event))
+
+
+def _events(shown: object) -> list[dict]:
+    """The events of the schedule a robot gave, as far as they are objects."""
+    events = shown.get("events") if isinstance(shown, dict) else None
+    return [event for event in events if isinstance(event, dict)] if isinstance(events, list) else []
+
+
+def _cleaned(event: dict) -> list[tuple[object, object]]:
+    """The zone and the mode of each run of an event a robot gave, or nothing where one is not as the spec has it."""
+    command = event.get("command")
+    runs = command.get("runs") if isinstance(command, dict) else None
+    if not isinstance(runs, list) or not all(isinstance(run, dict) and isinstance(run.get("settings"), dict) for run in runs):
+        return []
+    places = [run["map"] if isinstance(run.get("map"), dict) else {} for run in runs]
+    return [(place.get("track_id"), run["settings"].get("mode")) for run, place in zip(runs, places)]
+
+
 def _uuid(value: object, where: str) -> str:
     if not isinstance(value, str) or not _UUID.fullmatch(value):
         raise ValueError(f"{where} must be a UUID")
@@ -234,15 +287,20 @@ def _ended(timing: object) -> str:
     raise ValueError("the map's timing.end must be a UTC time as YYYY-MM-DDTHH:MM:SSZ")
 
 
-def floorplan(action: str, rank_uuid: str, old_rank_uuid: str, uploaded: str | None) -> tuple[str, dict]:
+def floorplan(
+    action: str, rank_uuid: str, old_rank_uuid: str, uploaded: str | None, nogo: tuple[str, object] | None = None
+) -> tuple[str, dict]:
     """The ability for an action on a robot's floor plans and what is sent with it, or a ``ValueError`` that says what is wrong.
 
     ``demote`` has the robot drop the floor plan ``rank_uuid``. The other two
     make a floor plan of ``uploaded``, the JSON of a map as the robot uploaded
     it: ``promote`` a new one, and ``update`` one that takes the place of
-    ``old_rank_uuid``. The spec lets ``maps.promote_floorplan`` name a floor
-    plan to supersede as well; here it never does, and ``maps.update_floorplan``
-    always does.
+    ``old_rank_uuid``. Both are ``maps.promote_floorplan``: it hands the zones
+    of a floor plan it supersedes on to the new one, where
+    ``maps.update_floorplan`` deletes them (section 6.3 of the spec). It drops
+    that floor plan's no-go lines unless it is given some, so an ``update``
+    takes them as ``nogo``, the UUID of a new track and the lines, and draws
+    them on the new map.
 
     A floor plan has the map's ``rank_uuid``, its two binaries and where the
     base was, each checked and nothing else of the map passed on: section 6.3
@@ -273,10 +331,14 @@ def floorplan(action: str, rank_uuid: str, old_rank_uuid: str, uploaded: str | N
         "base": _base(places.get("base"), "the map's robot.base"),
         "date_created": _ended(given.get("timing")),
     }
-    if action == "update":
-        return "maps.update_floorplan", plan
-    # Without a no-go map and with no zones, which is how a robot promotes a map by itself (section 6.3).
-    return "maps.promote_floorplan", {**plan, "nogo_track": None, "cleaning_tracks": []}
+    track = None
+    if old is not None and nogo is not None:
+        header, width, height = _grid(uploaded)
+        lines = _lines(nogo[1], width, height)
+        track = {"track_uuid": _uuid(nogo[0], "track_uuid"), "binary": _drawn(header, width, height, lines=lines)}
+    # A new one has no no-go map and no zones, which is how a robot promotes a map by itself (section 6.3). One in
+    # place of another names no zones either: the robot hands it those of the other.
+    return "maps.promote_floorplan", {**plan, "nogo_track": track, "cleaning_tracks": []}
 
 
 # The zones and the no-go lines of a floor plan are tracks to the spec (section
@@ -493,6 +555,17 @@ def _cells(given: object, width: int, height: int, where: str) -> list[int]:
     return list(given)
 
 
+def _lines(given: object, width: int, height: int) -> list[list[int]]:
+    """The no-go lines of a floor plan, each from one cell of its map to another."""
+    if not isinstance(given, list) or not 0 < len(given) <= LINES_MAX:
+        raise ValueError(f"lines must be a list of from 1 to {LINES_MAX} lines")
+    lines = [_cells(line, width, height, f"lines[{n}]") for n, line in enumerate(given)]
+    for n, line in enumerate(lines):
+        if line[:2] == line[2:]:
+            raise ValueError(f"lines[{n}] must not end where it starts")
+    return lines
+
+
 def _zone_name(value: object) -> str:
     """The name of a zone, as it is sent: one line, its words a space apart."""
     name = " ".join(value.split()) if isinstance(value, str) else ""
@@ -535,12 +608,7 @@ def track(action: str, rank_uuid: str, track_uuid: str, given: str, uploaded: st
         kept = ("cleaning", name, mode, shape)
         binary = _drawn(header, width, height, zone=shape)
     else:
-        if not isinstance(shape, list) or not 0 < len(shape) <= LINES_MAX:
-            raise ValueError(f"lines must be a list of from 1 to {LINES_MAX} lines")
-        shape = [_cells(line, width, height, f"lines[{n}]") for n, line in enumerate(shape)]
-        for n, line in enumerate(shape):
-            if line[:2] == line[2:]:
-                raise ValueError(f"lines[{n}] must not end where it starts")
+        shape = _lines(shape, width, height)
         # The spec has a no-go track go without a name and a mode, "conventionally".
         kept = ("no-go", None, None, shape)
         binary = _drawn(header, width, height, lines=shape)

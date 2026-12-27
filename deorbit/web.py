@@ -9,7 +9,7 @@ import socket
 import time
 import unicodedata
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from functools import partial
 from http import HTTPStatus
 from importlib import resources
@@ -17,8 +17,8 @@ from typing import TYPE_CHECKING
 from urllib.parse import parse_qs
 
 from .auth import RobotId, model
-from .commands import ZONES_MAX, command, floorplan, scheduling, settings, track
-from .session import describe
+from .commands import ZONES_MAX, command, floorplan, restored, scheduled, scheduling, settings, track
+from .session import Session, describe
 from .store import StoreError, now
 
 if TYPE_CHECKING:
@@ -53,6 +53,9 @@ _TIMEOUT = 10.0
 # How long a robot has to answer a command. The page waits a little longer for
 # the answer to its request.
 _COMMAND_TIMEOUT = 10.0
+# How long the robot has to give its schedule before a zone of it is changed, and then again to have the modes
+# of its events put back after that. Both come on top of the time it has for the change itself.
+_SCHEDULE_TIMEOUT = 5.0
 # The longest request line and headers read. A browser sends every cookie it
 # holds for the host, whichever port set it, so this is not kept tight.
 _MAX_HEAD = 64 * 1024
@@ -379,7 +382,7 @@ class Web:
         asked = parse_qs(query)
         robot = _named(asked)
         action, rank_uuid, old = (asked.get(key, [""])[0] for key in ("action", "rank_uuid", "old_rank_uuid"))
-        number, uploaded = None, None
+        number, uploaded, nogo = None, None, None
         if action in ("promote", "update"):
             # A floor plan is made of a map in the database, which is named as ``/api/map`` has it named.
             number = _number(asked, "map", _MAX_ID)
@@ -387,16 +390,23 @@ class Web:
             if row is None:
                 return 404, _JSON, _json({"error": "no such map in the database"})
             uploaded = row["map_json"]
+        if action == "update":
+            # The robot hands the zones on to the floor plan that takes the place of theirs, but drops the no-go lines it
+            # is not sent again. They go as a new track, so that dropping the old one cannot take them with it.
+            tracks = self._store.tracks(robot)
+            lines = next((each for each in tracks if each["rank_uuid"] == old and each["type"] == "no-go"), None)
+            nogo = None if lines is None else (str(uuid.uuid4()), json.loads(lines["shape_json"]))
         try:
             # The map is checked whole, as an event of a schedule is, before anything is sent.
-            ability, params = floorplan(action, rank_uuid, old, uploaded)
+            ability, params = floorplan(action, rank_uuid, old, uploaded, nogo)
         except ValueError as exc:
             return 400, _JSON, _json({"error": str(exc)})
         # A robot cannot be asked which floor plans it has, so what it accepts here is all the server knows of them.
         if action == "demote":
             noted = partial(self._store.delete_floorplan, robot, params["rank_uuid"])
         else:
-            noted = partial(self._store.save_floorplan, robot, params["rank_uuid"], number, params["old_rank_uuid"])
+            again = None if nogo is None else nogo[0]
+            noted = partial(self._store.save_floorplan, robot, params["rank_uuid"], number, params["old_rank_uuid"], again)
         if number is None:
             return await self._call(robot, ability, params, noted)
         # The map is not deleted until the robot has answered, so that the floor plan is noted of the map it was
@@ -412,7 +422,7 @@ class Web:
         asked = parse_qs(query)
         robot = _named(asked)
         action, rank_uuid, track_uuid = (asked.get(key, [""])[0] for key in ("action", "rank_uuid", "track_uuid"))
-        uploaded = None
+        uploaded, was = None, None
         if action in ("zone", "nogo"):
             # A track is drawn on the map its floor plan was made of, so the floor plan has to be one the
             # server had the robot keep, and the map one the database still has.
@@ -434,6 +444,8 @@ class Web:
                 track_uuid = str(uuid.uuid4())
             elif track_uuid not in known:
                 return 404, _JSON, _json({"error": "no such zone of that floor plan in the database"})
+            else:
+                was = next(each["mode"] for each in tracks if each["track_uuid"] == track_uuid)
         try:
             # The zone or the lines come as JSON in the query, as an event of a schedule does, and are checked whole before anything is sent.
             given = asked.get("zone" if action == "zone" else "lines", [""])[0]
@@ -445,7 +457,49 @@ class Web:
             noted = partial(self._store.delete_tracks, robot, params["tracks"])
         else:
             noted = partial(self._store.save_track, robot, rank_uuid, track_uuid, *kept)
-        return await self._call(robot, ability, params, noted)
+        session = self._sessions.get(robot)
+        if was is None or session is None:
+            return await self._call(robot, ability, params, noted)
+        # A zone that is changed may take the modes of its scheduled runs with it, so the schedule is read before and
+        # what was lost of it is put back after (section 6.3 of the spec).
+        try:
+            async with asyncio.timeout(_SCHEDULE_TIMEOUT):
+                before = await self._shown(session)
+        except TimeoutError:
+            before = None
+
+        async def then() -> dict[str, object]:
+            kept_modes = await self._restore(session, before, track_uuid, was, kept[2])
+            if not kept_modes:
+                log.warning("[%s] the modes of the scheduled runs of zone %s may have changed", robot, track_uuid)
+            return {"modes_kept": kept_modes}
+
+        return await self._call(robot, ability, params, noted, then)
+
+    async def _shown(self, session: Session) -> dict | None:
+        """The schedule as the robot gives it, or ``None`` when it does not."""
+        try:
+            answer = await session.call("scheduling.show", origin="the web UI")
+        except OSError:  # no answer, which ``call`` has logged
+            return None
+        body = answer.get("body")
+        return body if answer.get("code") == 200 and isinstance(body, dict) else None
+
+    async def _restore(self, session: Session, before: dict | None, track_uuid: str, was: str, mode: str) -> bool:
+        """Put back the modes of the scheduled runs of a zone that saving it changed, and say whether each is known to be as it should."""
+        if before is None:
+            return False
+        if not scheduled(before, track_uuid):
+            return True
+        try:
+            async with asyncio.timeout(_SCHEDULE_TIMEOUT):
+                after = await self._shown(session)
+                if after is None:
+                    return False
+                answers = [await session.call(*change, origin="the web UI") for change in restored(before, after, track_uuid, was, mode)]
+        except (OSError, ValueError):  # no answer in time, or an event that cannot be sent back
+            return False
+        return all(answer.get("code") == 200 for answer in answers)
 
     async def _rename(self, query: str) -> tuple[int, str, bytes]:
         """Give a robot the name in the query, or take away the one it has when the query has none."""
@@ -517,11 +571,17 @@ class Web:
         return 200, _JSON, _json({})
 
     async def _call(
-        self, robot: RobotId, ability: str, params: dict, noted: Callable[[], bool] | None = None
+        self,
+        robot: RobotId,
+        ability: str,
+        params: dict,
+        noted: Callable[[], bool] | None = None,
+        then: Callable[[], Awaitable[dict[str, object]]] | None = None,
     ) -> tuple[int, str, bytes]:
         """Invoke an ability on a robot's live session, and answer with what the robot said or why it said nothing.
 
         ``noted`` writes to the database what the robot has done once it accepts, and says whether that was written.
+        ``then`` is what else that takes of the robot, whether or not it was, and gives fields to add to the answer.
         """
         session = self._sessions.get(robot)
         if session is None:
@@ -534,12 +594,15 @@ class Web:
         except OSError as exc:  # the session ended first
             return 502, _JSON, _json({"error": f"no answer from the robot: {describe(exc)}"})
         # The spec gives each ability that is noted one code for success, and this is it.
-        if noted is not None and answer.get("code") == 200 and not noted():
+        accepted = answer.get("code") == 200
+        saved = noted is None or not accepted or noted()
+        more = await then() if then is not None and accepted else {}
+        if not saved:
             return 503, _JSON, _json({"error": "the robot accepted it, but that could not be saved to the database"})
         try:
             # The robot's code is given as it is, whatever it is: what the status says is that the robot answered.
             # When the command was sent is for the page, which waits for a state that arrived after it.
-            told = {"ability": ability, "sent": sent, "code": answer.get("code"), "body": answer.get("body")}
+            told = {"ability": ability, "sent": sent, "code": answer.get("code"), "body": answer.get("body"), **more}
             return 200, _JSON, _json(told)
         except ValueError:  # Python reads NaN and Infinity out of a frame, and JSON has neither
             return 502, _JSON, _json({"error": "the robot's answer holds a number that JSON cannot carry"})

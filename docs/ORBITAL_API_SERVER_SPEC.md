@@ -6,7 +6,7 @@ This document specifies the server required by Neato robots. It is not an HTTP/O
 
 The words **MUST**, **SHOULD**, and **MAY** describe compatibility requirements.
 
-This specification does not define a mobile-app API, account authentication, or an administrative API.
+This specification does not define a mobile-app API, account authentication, or an administrative API. Public-key enrollment is outside this protocol. A server needs the board’s public key before accepting login, even for an unlinked robot.
 
 ## 2. Endpoint and transport
 
@@ -17,7 +17,7 @@ The client opens an IPv4 TCP connection on port `3443` and upgrades it directly 
 
 Known configured hosts are `neatocloud.com` for vendor `N`, `ksecosys.com` for vendor `3`, and `orbital.professional.vorwerk.com` for vendors `1` and `2`. The prefixing rule is literal: for example, production vendor `N` becomes `orbital.neatocloud.com`, while production vendors `1` and `2` become `orbital.orbital.professional.vorwerk.com`. Deployments MAY override the client configuration instead of reproducing public DNS.
 
-The server certificate MUST validate against the certificate configured for the vendor and  MUST match the selected hostname.
+The server certificate MUST validate against the certificate configured for the vendor and MUST match the selected hostname.
 
 ## 3. Framing
 
@@ -37,9 +37,9 @@ Normal payloads are UTF-8 encoded JSON objects. Two one-byte control payloads ar
 | `0x06` | Heartbeat |
 | `0x00` | Graceful close |
 
-The length prefix for either control frame is therefore `00 00 00 01`. The server MUST handle partial TCP/TLS reads and multiple frames in one read. It SHOULD send the prefix and payload together because the client assumes its four-byte header arrives in one socket read. A zero-length frame MUST NOT be sent.
+The length prefix for either control frame is therefore `00 00 00 01`. The server MUST handle partial TCP/TLS reads and multiple frames in one read. It SHOULD send the prefix and payload together to avoid interoperability problems with fragmented headers. A zero-length frame MUST NOT be sent.
 
-Writes on one connection MUST be serialized so concurrent responses cannot interleave. Implementations SHOULD impose a configurable defensive frame limit; the client itself imposes none.
+Writes on one connection MUST be serialized. Set a configurable frame limit large enough for both Base64 map fields and the JSON envelope. Each binary of N bytes needs 4 × ceil(N / 3) Base64 characters. No smaller application limit is negotiated. Reject oversized frames before allocating the payload.
 
 ## 4. Session lifecycle and login
 
@@ -63,7 +63,7 @@ Despite its name, `serial` contains the **board serial number**, not the consume
 lowercase(vendor) + "\n" + lowercase(board_serial) + "\n" + datetime
 ```
 
-The server MUST maintain a robot registry keyed by vendor and board serial with the corresponding RSA public key. It MUST verify the signature before accepting the session. It SHOULD parse the UTC timestamp, enforce a small clock-skew window, and reject replayed login tuples.
+The server MUST maintain a robot registry keyed by vendor and board serial with the corresponding RSA public key. It MUST verify the signature before accepting the session. It SHOULD parse the UTC timestamp, enforce a small clock-skew window, and reject replayed login tuples. Login `datetime` uses UTC with a trailing `Z`, with or without six fractional digits. Verify the exact timestamp text received, preserving fractional digits and trailing zeros. The two separators are single LF bytes, with no trailing newline.
 
 Successful login response:
 
@@ -77,11 +77,11 @@ Successful login response:
 }
 ```
 
-`body.ip_address` is optional. `body.timezone` SHOULD be a valid non-empty IANA time-zone name; it MAY be `null`. Any code other than `200` causes disconnect and retry. The response does not need a `type` or `id`.
+`body.ip_address` is optional. `body.timezone` SHOULD be a valid non-empty IANA time-zone name; it MAY be `null`. Any code other than `200` causes disconnect and retry. The response does not need a `type` or `id`. For a rejected login, return a framed JSON object with a non-200 integer `code` (for example, `{"code":401}`) and close the connection.
 
 Immediately after login the client sends its current state. The server MUST accept authenticated sessions for robots not yet associated with a user because `robots.link` happens after login.
 
-The robot normally sends a heartbeat every 60 seconds and disconnects if it receives no frame for more than 70 seconds. The server MUST send a heartbeat or another frame at least once per 60 seconds. Receipt of `0x00` SHOULD close the session without sending another application message. Unexpected EOF, invalid JSON, or an authentication failure SHOULD close the connection.
+The robot normally sends a heartbeat every 60 seconds and disconnects if it receives no frame for more than 70 seconds. The server MUST send a heartbeat or another frame at least once per 60 seconds. Receipt of `0x00` SHOULD close the session without sending another application message. Unexpected EOF, invalid JSON, or an authentication failure SHOULD close the connection. A robot may send `0x00` before disconnecting. To terminate a session from the server, close the connection without waiting for an application acknowledgment.
 
 ### Robot identification and hardware capabilities
 
@@ -100,7 +100,7 @@ For example, the synthetic serial `XXXXN2AB12XXXXXXX` yields D10 and model code 
 
 Neither login nor `info.robot` reports the hardware platform. The protocol defines no mapping from vendor or commercial model to platform. Leave the platform unknown unless independently verified.
 
-`info.abilities` reports ability versions. A reported version does not guarantee support for every action in that group.
+`info.abilities` reports ability versions. A reported version does not guarantee support for every action in that group. Refresh this information after firmware changes. For an unfamiliar version, use only actions whose compatibility has been established. Use verified device capabilities for optional features.
 
 **Sound settings.** Send `settings.sounds` and `settings.set_sounds` only when support is confirmed for the device.
 
@@ -113,7 +113,7 @@ Neither login nor `info.robot` reports the hardware platform. The protocol defin
   "type": "request",
   "id": "550e8400-e29b-41d4-a716-446655440000",
   "to": {"service": "firmware.check"},
-  "body": {}
+  "body": {"version": "1.7.0-2933", "only_mandatory": true}
 }
 ```
 
@@ -124,7 +124,7 @@ Neither login nor `info.robot` reports the hardware platform. The protocol defin
   "type": "response",
   "id": "550e8400-e29b-41d4-a716-446655440000",
   "code": 200,
-  "body": {}
+  "body": {"url": "https://downloads.example/firmware.swu"}
 }
 ```
 
@@ -134,16 +134,16 @@ Neither login nor `info.robot` reports the hardware platform. The protocol defin
 {
   "type": "event",
   "id": "550e8400-e29b-41d4-a716-446655440000",
-  "to": {"service": "peer.state"},
-  "body": {}
+  "to": {"service": "robots.error_codes"},
+  "body": {"code": "dustbin_missing", "severity": "warning", "created": null}
 }
 ```
 
-IDs are strings, normally UUIDs. A response MUST copy the request ID exactly. Fields whose value would be `null` are commonly omitted. `body` may contain any JSON value, although server-to-robot ability requests MUST use an object.
+Authenticated messages carry a string `type` and a string `id`, normally a UUID. Robot requests and events carry `to.service` and the body defined in section 7. Server requests carry the object described in section 6. Responses MUST echo the request ID exactly and include an integer `code`. Include `body` whenever the operation specifies one, including an explicit empty object. Accept an absent body when no payload is specified. Preserve explicit nulls inside payloads.
 
 The robot accepts only `request` and `response` messages from the server. A server-originated `event`, unknown `type`, non-object top level, or malformed JSON causes message processing to fail and normally reconnect. The server MUST NOT send events to the robot.
 
-Request IDs are correlated per direction. The server SHOULD keep independent pending-request maps for server-originated and robot-originated calls. It MUST allow concurrent calls and out-of-order responses. Robot-originated calls time out after 30 seconds, so the server SHOULD reply well before then.
+Correlate requests by connection, direction and ID. Allow concurrent requests and out-of-order replies. Use a fresh ID for each command. Ignore responses with unknown, expired or already completed IDs. Section 7.4 defines an exception for repeated log status requests. Reply well before 30 seconds to robot calls requiring a response. The exact timeout varies by operation. A timeout leaves the outcome uncertain. See section 8 before retrying.
 
 ## 6. Server-to-robot ability commands
 
@@ -165,7 +165,7 @@ The following scalar conventions are used in the command schemas:
 
 | Name | JSON representation |
 | --- | --- |
-| UUID | Non-empty string. The current code uses UUID-shaped values but does not validate their syntax. |
+| UUID | Non-empty string. Use canonical UUIDs for new identifiers and preserve received values exactly. |
 | UTC timestamp | String in `YYYY-MM-DDTHH:MM:SSZ` form. |
 | Encoded map | Base64 string containing compressed PGM map bytes. |
 | Cleaning mode | `"eco"`, `"turbo"`, `"auto"`, or `"max"`. |
@@ -285,11 +285,13 @@ The other cleaning/state controls have no fields beyond `ability` unless stated:
 }
 ```
 
-`started_by` is `app`, `button`, `schedule`, or `internal`; `cleaning_type` is `non_persistent`, `persistent`, or `zone`; and run `state` is `not_started`, `done`, `in_progress`, `not_reachable`, `canceled`, `paused`, `suspend_charging`, or `error`. `floorplan_uuid`, `track_uuid`, `track_name`, and each `end` may be `null`. Timing counters are integer seconds, `area` is numeric, and `pickup_count` is an integer.
+`started_by` is `app`, `button`, `schedule`, or `internal`; `cleaning_type` is `non_persistent`, `persistent`, or `zone`; and run `state` is `not_started`, `done`, `in_progress`, `not_reachable`, `canceled`, `paused`, `suspend_charging`, or `error`. `floorplan_uuid`, `track_uuid`, `track_name`, and each `end` may be `null`. Timing counters are integer seconds, `area` is numeric, and `pickup_count` is an integer. For a run that has yet to start, `timing.start` may be `1970-01-01T00:00:00Z`. The unit of `area` is unconfirmed.
 
 ### 6.2 Scheduling commands
 
-`scheduling.add` and `scheduling.update` use the same body. `event.id` MAY be omitted to create a new event and SHOULD be supplied to replace an existing event. A successful response is `200` with `{}` and does not return the allocated ID; call `scheduling.show` to retrieve it.
+On firmware 1.7.0-2933, `scheduling.add` and `scheduling.update` both create or replace an entire event. Omit `event.id` to allocate an ID. A supplied decimal string replaces the event and its runs if it exists, or creates an event with that ID otherwise. Success returns `200` with `{}`. Retrieve allocated IDs with `scheduling.show`. After an uncertain result, check the schedule before repeating a creation request.
+
+Times use the robot’s local time zone. Behavior during skipped or repeated daylight-saving times and maximum event and run counts are unspecified. On this firmware, `scheduling.show.enabled` is always `true`. Use each event’s `enabled` flag to determine whether it is active.
 
 ```json
 {
@@ -342,7 +344,7 @@ For a scheduled zone run, the robot stores and uses that run's `settings.mode` e
 }
 ```
 
-`scheduling.delete` requires string `id` and returns `200` with `{}`. Invalid schedule data returns `500` with `{}` rather than as field-level validation errors.
+`scheduling.delete` requires string `id` and returns `200` with `{}`. Invalid schedule data returns `500` with `{}` without field-level details.
 
 ### 6.3 Map commands
 
@@ -390,7 +392,7 @@ On firmware 1.7.0-2933, `date_created` MUST be a valid UTC timestamp. It may dif
 }
 ```
 
-`old_rank_uuid` MUST be non-null. Success is `200` with `{}`; malformed data returns `400` and update failures return `422`.
+`old_rank_uuid` MUST be non-null. Success is `200` with `{}`; malformed data returns `400` and update failures return `422`. See the replacement effects below before updating a floor plan.
 
 `maps.save_track` creates or replaces one or more zone/no-go maps:
 
@@ -412,19 +414,24 @@ On firmware 1.7.0-2933, `date_created` MUST be a valid UTC timestamp. It may dif
 
 `tracks` MUST be a non-empty array, all tracks MUST use the same currently promoted `rank_uuid`, and every item requires all six shown fields. `type` is `cleaning` or `no-go`. A cleaning track requires a non-null `track_name` and a valid `cleaning_mode`; a no-go track conventionally uses `null` for both fields. Success is `200` with `{}`, a malformed structure returns `400`, and an unknown floor plan or invalid stored data returns `422`.
 
-On the robot (verified against firmware 1.7.0-2933), this validation is all that happens: the robot checks exactly the six keys, the cleaning-track name and mode, and that the floor plan exists and is promoted. A no-go track is accepted with any `track_name` and `cleaning_mode`, including non-null values. `track_binary` is Base64-decoded leniently — characters outside the Base64 alphabet are silently ignored rather than rejected — and the bytes are stored without ever being parsed: no PGM, dimension, or content check runs at this point, so a corrupt or misencoded binary surfaces only when the floor plan is next loaded for a run (see "Track map files and floor-plan loading" below). Saving a track with an existing `track_uuid` replaces it completely: the stored file is overwritten and the database row replaced. A floor plan has at most one no-go track: saving a no-go track deletes the floor plan's previous no-go track from the maps database.
+On firmware 1.7.0-2933, a successful save can still leave an unusable track. Validate Base64, dimensions and raster format before sending (section 6.3.1). Reusing a track UUID replaces that track. A new no-go track replaces the previous one for that floor plan. No-go tracks accept non-null names and modes, but clients should send `null` for both. Use distinct UUIDs within a batch. Duplicate handling and rollback on partial failure are unspecified.
 
-**Effect on scheduled runs (firmware 1.7.0-2933).** When saving a zone, the robot compares the submitted `cleaning_mode` with one scheduled mode for that `track_uuid`, even if only the zone's name or shape changed. If the modes differ, it overwrites `settings.mode` for **all** scheduled runs whose `map.track_id` matches the zone. If they match, it leaves all runs unchanged.
+**Scheduled modes.** Saving a zone can overwrite `settings.mode` on all scheduled runs for that zone with the submitted `cleaning_mode`, even on a rename or shape change. If scheduled modes disagree, preservation of individual modes is unpredictable. Save a copy of the schedule first, then refresh `scheduling.show` and restore any changed modes with `scheduling.update`.
 
-When several runs reference the same zone, the firmware keeps only the last mode read for each track in an unordered database query. Clients cannot predict which mode it will compare when the runs disagree. After saving a zone, clients SHOULD refresh `scheduling.show` and use `scheduling.update` to restore any per-event modes they need to preserve.
+`maps.delete_track` takes `tracks`, an array of existing track UUID strings. Send a non-empty array of distinct IDs. Empty-array behavior is unspecified. Success returns `200` with `{}`. An unknown UUID returns `422` with `{}`. Deleted zones disappear from scheduled runs.
 
-`maps.delete_track` requires `tracks`, an array of existing track UUID strings, and returns `200` with `{}`; if any listed UUID does not exist, the whole request returns `422` with `{}`. Each deleted track's database row and stored file are removed, and schedules referencing it lose the zone — so deleting a corrupt track makes its floor plan loadable again, without demoting and re-promoting. `maps.demote_floorplan` requires `rank_uuid`; it deletes that floor plan's rank and real files and every stored track file belonging to it, removes the floor plan from the maps database, and disables routines that used it or its zones. It returns `200` with `{}` even when the floor plan is already absent or demoted.
+`maps.demote_floorplan` requires `rank_uuid` and returns `200` with `{}` even if the plan is absent or already demoted.
 
-Zones (cleaning tracks) and no-go lines (the no-go track) belong to exactly one floor plan and are never shared between floor plans, so replacing the underlying map has these consequences for them:
+**Floor plan and schedule changes on firmware 1.7.0-2933**
 
-- A new promotion (`maps.promote_floorplan` with `old_rank_uuid:null`) starts the floor plan with only the tracks supplied in the request. The client's auto-promotion after a `maps.create` response with `floorplan:true` (section 7.3) supplies `nogo_track:null` and `cleaning_tracks:[]`, so such a floor plan starts with no zones and no no-go lines.
-- A replacement (`maps.update_floorplan`) carries no track fields, so it neither replaces nor deletes the existing tracks: the zones and no-go lines of the superseded floor plan in `old_rank_uuid` are expected to remain in effect for the updated floor plan. This behavior is unverified on firmware 1.7.0-2933.
-- A demotion (`maps.demote_floorplan`) removes the floor plan and all of its zones and no-go lines, as described above.
+| Operation | Tracks after success | Scheduled runs |
+| --- | --- | --- |
+| Promote a new plan (`old_rank_uuid:null`) | Only the supplied tracks. Automatic promotion under section 7.3 starts without tracks. | Non-persistent runs become persistent on the new plan. |
+| Promote with an existing `old_rank_uuid` | Existing zones transfer to the new plan. Supplied zones are added or replaced. A null `nogo_track` removes the prior no-go track. | References to the old plan move to the new plan. |
+| `maps.update_floorplan` | **All cleaning zones are deleted.** The no-go track transfers to the new plan. | Zone runs are removed. Remaining references move to the new plan. |
+| `maps.demote_floorplan` | The plan and its tracks are removed. | Affected routines are disabled and converted to non-persistent cleaning. |
+
+When removal of zones leaves a routine without runs, the robot disables it and substitutes a whole-house run (`eco`, `normal`, no-go enabled while mapped). Check `scheduling.show` before re-enabling any affected routine. To preserve zones across `maps.update_floorplan`, retain their definitions and schedules beforehand, verify placement against the replacement map, then recreate the zones and restore the intended runs.
 
 #### 6.3.1 Track map files and floor-plan loading (firmware 1.7.0-2933)
 
@@ -462,7 +469,7 @@ When a run starts on a floor plan, the robot first localizes into the loaded map
 | `settings.cleaning_options` | None | `{"force_floorplan":boolean}`. |
 | `settings.set_cleaning_options` | Optional `force_floorplan`: Boolean | `{}`. An omitted setting is a no-op. |
 | `settings.sounds` | None | Object with Boolean `enabled`, `voice` (`on` or `off`), and integer `volume`; volume is conventionally `0` through `100`. See [hardware capabilities](#robot-identification-and-hardware-capabilities). |
-| `settings.set_sounds` | Required `enabled`: Boolean; optional `voice`: `"on"` or `"off"`; optional `volume`: integer defaulting to `100` | `{}`. See [hardware capabilities](#robot-identification-and-hardware-capabilities). |
+| `settings.set_sounds` | Required `enabled`: Boolean; optional `voice` defaults to `"on"` when `enabled` is true and `"off"` otherwise; optional `volume`: integer defaulting to `100` | `{}`. See [hardware capabilities](#robot-identification-and-hardware-capabilities). |
 | `settings.ota_updates` | None | `{"auto":boolean}`. |
 | `settings.set_ota_updates` | Required `auto`: Boolean | `{}`; a missing or non-Boolean value returns `400` with `{}`. |
 | `settings.factory_reset` | None | `{}` after initiating a local factory reset. |
@@ -473,13 +480,15 @@ When a run starts on a floor plan, the robot first localizes into the loaded map
 | `ota_update.show` | None | `{"state":string,"download_percent":number}`. |
 | `debug.echo_body` | Any JSON members | The complete request body, unchanged. |
 
+Omitting `voice` or `volume` in `settings.set_sounds` applies the defaults above. To retain current values, read `settings.sounds` and include them explicitly.
+
 Pre-installation values for `ota_update.show.state` are `checking_for_update`, `downloading_update`, `error_checking_for_update`, `error_downloading_update`, `no_recent_update_check`, `no_update_available`, and `update_downloaded`. During installation the field is replaced by the robot's string status, including `swu_started`, `swu_started_silent`, `swu_success`, `swu_new_version_detected`, `swu_error_low_battery`, `swu_error_internal`, and the specific `swu_error_*` installer failures. `download_percent` is normally from `0.0` through `100.0`.
 
 `utilities.switch_env` requires `env` to be `playground`, `qa`, `staging`, or `production`. Success sends `200` with `{}` before disconnecting and reconnecting to the new hostname. Missing, invalid, or unchanged environments return `400` with an `error` string.
 
 `logs.request_upload` requires `range.from` and `range.to` as `YYYY-MM-DD` strings plus `type` as `robot`, `system`, or `all`; see section 7.4 for the resulting transaction. Success returns `200` with `{"message":string}`. A concurrent upload returns `400`, invalid arguments return `404`, and no matching files returns `403`; these error bodies contain `{"message":string}`.
 
-`debug.send_map` imports test modules absent from this snapshot and MUST NOT be used for conformance.
+`debug.send_map` has no portable request or response contract. Exclude it from conformance tests.
 
 ### 6.5 Command routing errors
 
@@ -492,7 +501,7 @@ Generic routing errors are:
 | `cleaning.start` missing or null `runs` | `422`, `{"errors":{"missing_params":["runs"]}}`. |
 | Unexpected command failure | `503`, `{"message":string}` with diagnostic text. |
 
-Malformed top-level field types may result in no response. Servers MUST validate their command bodies locally and MUST NOT rely on the robot's traceback response as input validation.
+Malformed top-level field types may result in no response. Servers MUST validate their command bodies locally and MUST NOT rely on diagnostic text as input validation.
 
 ## 7. Robot-to-server services
 
@@ -509,7 +518,7 @@ The server routes a robot request/event by `to.service` on its authenticated con
 | `logs.list_files` | request | Yes | Create log records and presigned HTTP PUT URLs. |
 | `logs.update_status` | request | Yes | Update one log upload record. |
 
-`robots.notify` is intentionally fire-and-forget even though its envelope type is `request`. Responding is unnecessary and produces an “unknown request ID” warning on the robot.
+Although `robots.notify` uses a request envelope, it requires no acknowledgment. The server MUST NOT reply.
 
 ### 7.1 State and notifications
 
@@ -563,7 +572,7 @@ The state fields are:
 | `details.base_type` | `unknown`, `standard`, or `cleaning_center`. |
 | `details.quickboost_estimate` | Signed integer target charge percentage; `-1` means no estimate. |
 | `cleaning_center.base_error` | `null`, `comm_error`, `critical_error`, or `perm_error`. |
-| `cleaning_center.bag_status` | Normally `bag_ok`, `no_bag`, `bag_half`, or `bag_full`; `bag_status` may be `NULL` for an unclassified cleaning-center error status. |
+| `cleaning_center.bag_status` | Normally `bag_ok`, `no_bag`, `bag_half`, or `bag_full`; `bag_status` may be the JSON string `"NULL"` for an unclassified cleaning-center error status. |
 | `cleaning_center.is_extracting` | Boolean. |
 | `autonomy_states` | `{}` until data is available; otherwise contains Boolean `started_on_base` and dynamic state-name keys whose values are signed integer timestamps (`-1` means unseen). |
 | `ability` | Always `state.show` in the event; absent from a direct `state.show` response. |
@@ -580,7 +589,7 @@ The `errors` field excludes `routine_cleaning_start`, `routine_cleaning_start_of
 }
 ```
 
-`code` and `severity` are strings. The current call site does not supply `created`, so the wire value is JSON `null`; `send_error_code` also accepts a caller-supplied value without parsing it. A code can be sent again after it disappears and subsequently reappears.
+`code` and `severity` are strings. On this version, `created` is JSON `null`. A code may recur after it clears.
 
 `robots.notify` is a request-shaped, fire-and-forget notification. The body always contains `message_code` and `payload`, including when the latter is `null`:
 
@@ -596,11 +605,11 @@ The `errors` field excludes `routine_cleaning_start`, `routine_cleaning_start_of
 }
 ```
 
-The server MUST dispatch the notification and MUST NOT send a response. `message_code` is a string. Known locally generated values and payloads are:
+The server MUST dispatch the notification and MUST NOT send a response. `message_code` is a string. Known notification values and payloads are:
 
 | Condition | `message_code` | `payload` |
 | --- | --- | --- |
-| Low-battery event, once per low-battery episode while not charging | `fuel_less_than_10` | `null` |
+| Low battery (repeated indications may be suppressed) | `fuel_less_than_10` | `null` |
 | A zone cannot be reached | `nav_floorplan_zone_unreachable` | Object containing `zone_name` as string or null |
 | A routine begins | `routine_cleaning_start` | `null` |
 | A routine cannot start off-base | `routine_cleaning_start_offbase_error` | `null` |
@@ -608,19 +617,21 @@ The server MUST dispatch the notification and MUST NOT send a response. `message
 | Persistent localization fails and `force_floorplan` is true | `persistent_relocalization_fail_clean` | `null` |
 | Persistent localization fails and `force_floorplan` is false | `persistent_relocalization_fail_cancel` | `null` |
 
-Other newly appearing alerts with severity `error` or `critical` use their alert `code` as `message_code`. `swu_error_low_battery`, `picked_up`, `dustbin_missing`, and `busy_charging` never generate `robots.notify`. For error notifications, `payload` contains the alert fields other than `code` and `severity`, or `null` if none remain.
+For each state transition, at most the first newly appearing alert is considered for notification. If it is ineligible, other new alerts in that transition can also go unreported. Use `peer.state` to determine current alerts. Other eligible alerts of severity `error` or `critical` use their `code` as `message_code`. `swu_error_low_battery`, `picked_up`, `dustbin_missing` and `busy_charging` do not generate notifications. The error payload contains the fields besides `code` and `severity`, or `null` if none remain.
 
 ### 7.2 Linking and firmware
 
 `robots.link.body` contains non-empty `user_id` and `timezone`. Return `201` on success; any other code becomes the BLE linking state. The association SHOULD be idempotent for the same robot/user pair.
 
-`firmware.check.body` contains string `version` and Boolean `only_mandatory`. If an update applies, return:
+`firmware.check.body.version` is the installed firmware version string. When Boolean `only_mandatory` is true, offer only mandatory updates. When false, optional updates are also eligible. A manual `ota_update.start` requests both. For an applicable update, return the following response.
 
 ```json
 {"type":"response","id":"<same-id>","code":200,"body":{"url":"https://downloads.example/fw.bin"}}
 ```
 
-Any non-`200` code means no update. The URL MUST support HTTP GET. Production servers SHOULD use authenticated HTTPS and serve a compatible, verifiable update artifact.
+Any non-`200` response indicates no update, for example `{"type":"response","id":"<same-id>","code":204}`. A `200` offers a download. It confirms neither installation nor download completion. Use `ota_update.show` for progress and check the reported firmware after reconnection.
+
+Serve the complete artifact via HTTP GET. For compatibility, use a direct HTTPS URL with a non-empty filename, a correct `Content-Length` and sufficient validity for the download. The protocol specifies no fixed URL lifetime, redirect policy or resumable transfer. Do not rely on automatic retries.
 
 ### 7.3 Map creation
 
@@ -673,11 +684,11 @@ The robot sends `maps.create` after a completed or interrupted cleaning that pro
 
 `version` is currently `1.0.0` (`unknown` is used for an unrecognized producer version). `persistent_rank_uuid` is string or `null`; `started_by` has the values defined for `CleaningSession`; `force_floorplan`, `cleaning_complete`, and `is_valid_quick_boost_data` are Booleans; coordinates are integer millimetres; headings are numeric degrees; and timing counters are integer seconds. `battery_consumed` is a non-negative integer. `runs` may be empty and uses the cleaning mode, navigation mode, run state, timing, and statistics values defined in section 6.1. Unlike `CleaningSession`, map timing uses the key `pause`, not `paused`, and a whole-floor run uses an empty string for `track_uuid`, not `null`.
 
-`robot.base` uses a sentinel when the run never established a base pose (observed on firmware 1.7.0-2933): `x` and `y` are then `2147483647` (INT32_MAX, the navigation stack's unset marker) and `dir` is `0.0`. This is typical of non-persistent runs started off the base, which also carry `persistent_rank_uuid: null`. The value is stored and passed through as-is, and a floor plan promoted with it is accepted; but the base pose feeds the navigation stack's persistent-map record, and the effects of the sentinel beyond storage are not verified, so a server SHOULD promote maps with a real base pose when one is available.
+When the base pose is unknown, `robot.base` may be `{"x":2147483647,"y":2147483647,"dir":0.0}`. Treat those coordinates as unavailable. Prefer a known base pose for promotion.
 
 `rank_binary` and `real_binary` are Base64 strings containing the compressed PGM files. They can be large and SHOULD be decoded or streamed to binary storage rather than retained in structured logs.
 
-Delivery is queued and retried on connection loss. If the client is not logged in when the map becomes available, or the connection drops while the upload is in flight, the upload is placed on a bounded reconnect queue (default length 20) and sent after a later login. Queued uploads run only on a reconnection, not on the client's first login after startup, so a map produced before that first login is sent only after the next reconnect; a `maps.create` can therefore arrive long after its `timing.end`. Because the request may have reached the server before a connection drop, the server MUST tolerate a retransmitted upload with the same `rank_uuid` and SHOULD treat it as a duplicate. Only connection loss re-queues an upload: a non-`201` response or a response timeout (about 31 seconds) is logged and the map is never sent again.
+After a disconnect, an upload may arrive late or repeat an earlier `maps.create`. The server MUST tolerate retransmission. For an identical upload from the same robot with the same `rank_uuid`, reuse the recorded promotion decision and echo the current request ID. Do not assume the robot will retry after a timeout or a non-`201` response.
 
 Return `201` with a mandatory Boolean:
 
@@ -703,7 +714,7 @@ The server begins the flow with:
 }
 ```
 
-`type` is `robot`, `system`, or `all`; dates use `YYYY-MM-DD` and `from <= to`. The robot first returns `200` with `{"message":string}`, then sends a new request with a new robot-generated ID:
+`type` is `robot`, `system`, or `all`; both endpoints are inclusive and use `YYYY-MM-DD` and `from <= to`. The robot first returns `200` with `{"message":string}`, then sends a new request with a new robot-generated ID:
 
 ```json
 {
@@ -735,7 +746,7 @@ The server MUST answer `logs.list_files` with `200` and:
 }
 ```
 
-Each `urls` item requires string `path`, `url`, and `log_id`. `path` MUST exactly match a listed path. The array MUST be non-empty; the robot ignores a non-`200` response and aborts when `body.urls` is missing or empty. The URL MUST accept an unauthenticated or presigned HTTP `PUT` with `Content-Type: application/octet-stream` and the file's `Content-Length`, and MUST return status `200` (not `201` or `204`).
+Each `urls` item requires string `path`, `url`, and `log_id`. `path` MUST exactly match a listed path. The array MUST be non-empty; the robot ignores a non-`200` response and aborts when `body.urls` is missing or empty. The URL MUST accept an unauthenticated or presigned HTTP `PUT` with `Content-Type: application/octet-stream` and the file's `Content-Length`, and MUST return status `200` (not `201` or `204`). Only files with returned URLs are attempted. Assign a distinct `log_id` to each selected file and keep URLs valid for sequential uploads. A non-200 PUT result counts as failure. No automatic PUT retry is guaranteed.
 
 After each attempted upload the robot sends:
 
@@ -753,6 +764,8 @@ After each attempted upload the robot sends:
 ```
 
 `log_id` is copied from the matching URL item. `state` is `completed` or `failed`; `errors` is empty on success or a one-element array containing the string form of the upload exception. The request deliberately reuses the original server command's `upload-job-id`. The server MUST return code `200` for every status update and MUST tolerate several requests reusing that ID during one job.
+
+Track each file by robot, job ID and `log_id`. Count a repeated status for the same file only once. A missing acknowledgment can lead to a subsequent failure report for that file. There is no job-complete message. Finish the job when all selected files have terminal reports. If reports are missing at the server’s deadline, mark the job incomplete.
 
 ## 8. Persistence and operational behavior
 
@@ -785,6 +798,15 @@ An implementation is compatible when automated tests demonstrate that it:
 10. does not respond to `peer.state`, `robots.error_codes`, or `robots.notify`;
 11. cleanly handles heartbeat, close, invalid JSON, timeout, and abrupt disconnect;
 12. reconnects a robot after `utilities.switch_env` without treating it as a new identity.
+13. accepts signed login timestamps with and without fractional seconds, preserving the exact timestamp text;
+14. ignores stale responses without completing an unrelated pending call;
+15. handles several simultaneous alerts without requiring a notification per alert;
+16. distinguishes `"NULL"` from JSON `null` and preserves both where specified;
+17. verifies replacement of a floor plan with zones and a no-go track, including disabled routines and their new run lists;
+18. handles repeated map uploads and a subset of requested logs without duplicating records;
+19. respects mandatory-only firmware checks and distinguishes a download offer from an installed version.
+
+Use disposable fixtures or a simulator for tests that change maps, schedules, firmware or device settings.
 
 ## 10. Compatibility across versions
 

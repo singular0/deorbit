@@ -11,6 +11,7 @@ const FETCH_TIMEOUT_MS = 8000;
 const EAGER_POLL_MS = 500; // how often instead, while the status that follows a command the robot accepted is due
 const EAGER_FOR_MS = 10000; // how long after that command the page keeps asking that often
 const COMMAND_TIMEOUT_MS = 15000; // longer than the server gives a robot to answer a command
+const TRACK_TIMEOUT_MS = 25000; // the same for a zone that is changed, for which the server reads the schedule before and after
 const TOAST_MS = 5000; // how long a toast that says something went well stays on screen
 const TOASTS_MAX = 5; // the most toasts on screen at once; the oldest goes for a new one
 const START_WATCH_MS = 30000; // how long after a start the robot accepted the page looks for its failing to load what to clean on
@@ -340,6 +341,9 @@ const BAGS = new Map([
   ['bag_half', ['quiet', null, 'Bag half full']],
 ]);
 
+/** The status of a cleaning center's bag, or null for none, which a robot gives as the text "NULL" too (section 7.1). */
+const bagOf = (robot) => (robot.bag_status === 'NULL' ? null : robot.bag_status);
+
 /**
  * What a cleaning center says only where there is something to say: an
  * error, a bag that is not as it should be, and that it is extracting. A
@@ -348,11 +352,11 @@ const BAGS = new Map([
  */
 function basePills(robot) {
   if (robot.base_type !== 'cleaning_center') return [];
-  const bag = robot.bag_status;
+  const bag = bagOf(robot);
   const [tone, glyph, text] = BAGS.get(bag) ?? ['warn', 'alert', null];
   return [
     word(robot.base_error) && pill('bad', 'Base error', 'alert', ...pillPart(null, String(robot.base_error))),
-    // The spec has the status null for an error it does not classify, which the base error then says.
+    // A bag with no status is one of an error the robot does not classify, which the base error then says.
     bag != null && bag !== 'bag_ok' && (text ? pill(tone, text, glyph) : pill(tone, 'Bag', glyph, ...pillPart(null, String(bag)))),
     isOn(robot.is_extracting) && pill('accent', 'Extracting', 'pulse'),
   ];
@@ -1986,7 +1990,10 @@ function short(uuid) {
  * Ask the robot, through the server, to keep a map as a floor plan or to drop
  * one it keeps, and say in a toast how that went. The view's `floors` holds
  * whether an answer is waited for, and one is asked at a time. `focus` names
- * the button the keyboard goes to while the robot answers.
+ * the button the keyboard goes to while the robot answers. The robot changes
+ * its schedule with its floor plans (section 6.3): runs go to another floor
+ * plan, lose their zones or are turned off. So the schedule is asked for
+ * again, and a form open on what it was is shut, as saving it would undo that.
  */
 async function askFloor(mine, label, more, focus = null) {
   const floors = mine.floors;
@@ -1997,8 +2004,16 @@ async function askFloor(mine, label, more, focus = null) {
   const address = `api/floorplan?${new URLSearchParams({ ...mine.robot, ...more })}`;
   const [status, answer] = await ask(address, new AbortController(), COMMAND_TIMEOUT_MS, 'POST');
   floors.waiting = false;
-  report(mine, 'floor', outcome(label, status, answer));
+  const went = outcome(label, status, answer);
+  report(mine, 'floor', went);
   if (mine !== view) return;
+  if (went.tone === 'good' || UNSURE.has(status)) {
+    const plan = mine.schedule;
+    // `show` asks for it once more, when it finds it was not asked for.
+    plan.asked = null;
+    // A new event on no floor plan has nothing of one to be wrong.
+    if (plan.form && (plan.form.id !== null || plan.form.floor !== '')) plan.form = null;
+  }
   drawRobot(mine);
   // The floor plans come with the robot, and so do the events of this.
   refresh(mine);
@@ -2036,11 +2051,17 @@ function askReplace(mine, plans, row, map) {
   const called = mapText(row.name, record(map.timing).start);
   const what = called === null ? 'this map' : `the map ${called}`;
   const question = (old) => {
-    // The robot keeps the zones and no-go lines of the floor plan the map takes the place of (section 6.3).
+    // The robot hands on the zones of the floor plan the map takes the place of (section 6.3), and the server sends it the
+    // no-go lines again. They stay where they were on the map, which is where they belong on one of a run on that floor
+    // plan. The map of any other run may be placed otherwise.
     const known = plans.find((each) => each.rank_uuid === old);
     const drawn = known && (known.zones.length > 0 || known.nogo !== null);
     return `Replace floor plan ${floorText(old, plans, true)} with ${what}? The robot keeps the map in its place`
-      + (drawn ? ', with the zones and no-go lines of the floor plan.' : '.');
+      + (drawn ? ', with the zones and no-go lines of the floor plan.' : '.')
+      + (!known ? ' No-go lines the floor plan has are not known here, and are lost.'
+        : !drawn ? ''
+        : old === map.persistent_rank_uuid ? ' Check afterwards that they are still in place.'
+        : ' The map is not of a run on that floor plan, so they may be out of place: check them afterwards.');
   };
   let chosen = others.includes(map.persistent_rank_uuid) ? map.persistent_rank_uuid : others[0];
   const text = h('span', null, question(chosen));
@@ -2512,11 +2533,19 @@ async function askTracks(mine, label, more, back) {
   job.waiting = true;
   drawRobot(mine);
   const address = `api/track?${new URLSearchParams({ ...mine.robot, ...more })}`;
-  const [status, answer] = await ask(address, new AbortController(), COMMAND_TIMEOUT_MS, 'POST');
+  const [status, answer] = await ask(address, new AbortController(), TRACK_TIMEOUT_MS, 'POST');
   job.waiting = false;
   const went = outcome(label, status, answer);
   report(mine, 'tracks', went);
+  // The server puts back the modes the robot changed in its schedule with the zone, and says where it could not.
+  if (went.tone === 'good' && answer.modes_kept === false) {
+    report(mine, 'schedule', {
+      tone: 'bad',
+      text: `${label}: the robot may have changed the mode of scheduled events that clean this zone; check the schedule`,
+    });
+  }
   if (mine !== view) return;
+  if (UNSURE.has(status)) mine.schedule.asked = null;
   if (went.tone !== 'good') {
     drawRobot(mine);
     return;
@@ -2527,7 +2556,7 @@ async function askTracks(mine, label, more, back) {
   app.querySelector(`[data-focus="${back}"]`)?.focus();
   // The zones and the no-go lines come with the robot, and so do the events of this.
   refresh(mine);
-  // The robot gives the events of its schedule that clean a zone the cleaning mode the zone is given anew, and
+  // The robot may give the events of its schedule that clean a zone the cleaning mode the zone is given anew, and
   // takes the zone out of those that clean one it drops (section 6.3), so the schedule on the page is not that.
   const zone = more.action === 'nogo' ? null : more.track_uuid;
   const shown = mine.schedule.shown;
@@ -2937,7 +2966,9 @@ function sent({ id, enabled, days, time, runs }) {
  * at a time. A toast says how a change went, and of the schedule only that it
  * could not be had, since it is shown when it could. A change the robot
  * accepted is followed by asking for the schedule, because its answer says
- * nothing of that, not even the id it gave a new event.
+ * nothing of that, not even the id it gave a new event. So is one that may have
+ * been made though no answer to it came, since adding an event again would then
+ * make two of it (section 6.2).
  */
 async function askSchedule(mine, action, label, more = {}) {
   const plan = mine.schedule;
@@ -2949,8 +2980,16 @@ async function askSchedule(mine, action, label, more = {}) {
   const [status, answer] = await ask(address, new AbortController(), COMMAND_TIMEOUT_MS, 'POST');
   plan.waiting = null;
   const went = outcome(label, status, answer);
+  const unsure = action !== 'show' && UNSURE.has(status);
+  if (unsure) went.text += '. It may have been done all the same: check the schedule before trying again';
   if (went.tone !== 'good' || action !== 'show') report(mine, 'schedule', went);
   if (mine !== view) return;
+  if (unsure) {
+    plan.asked = null;
+    drawRobot(mine);
+    refresh(mine);
+    return;
+  }
   if (went.tone === 'good' && action === 'show') {
     plan.shown = record(answer.body);
   } else if (went.tone === 'good') {
@@ -3815,6 +3854,10 @@ const AUTONOMY = [
   ['Docking successful', 'autonomy_docking_successful'],
 ];
 
+// The server's answers to something asked of a robot that leave open whether the robot did it, or say that it did and only the
+// database does not have it: none at all, the connection ended, not saved, and no answer from the robot in time.
+const UNSURE = new Set([0, 502, 503, 504]);
+
 /** How a command went, going by the server's answer to it: what the robot said, or why it said nothing. */
 function outcome(label, status, answer) {
   if (status !== 200) return { tone: 'bad', text: `${label}: ${answer?.error ?? 'no answer from the server'}` };
@@ -4251,7 +4294,7 @@ function robotFacts(robot) {
     ['Base type', plain(robot.base_type)],
     // A robot sends these whatever its base is, and only a cleaning center has a bag to speak of (user).
     ...(robot.base_type === 'cleaning_center' ? [
-      ['Bag status', plain(robot.bag_status)],
+      ['Bag status', plain(bagOf(robot))],
       ['Base error', plain(robot.base_error)],
       ['Extracting', flag(robot.is_extracting)],
     ] : []),
