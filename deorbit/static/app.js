@@ -14,6 +14,7 @@ const COMMAND_TIMEOUT_MS = 15000; // longer than the server gives a robot to ans
 const TRACK_TIMEOUT_MS = 25000; // the same for a zone that is changed, for which the server reads the schedule before and after
 const TOAST_MS = 5000; // how long a toast that says something went well stays on screen
 const TOASTS_MAX = 5; // the most toasts on screen at once; the oldest goes for a new one
+const RUN_POLL_MS = 15000; // how often the robot is asked for its run under way, while that is on screen
 const START_WATCH_MS = 30000; // how long after a start the robot accepted the page looks for its failing to load what to clean on
 const ANSWER_LIMIT = 160; // how much of a robot's answer to a command is said in a toast; the events hold all of it
 const SKELETON_MS = 180; // an answer quicker than this is drawn without a placeholder first
@@ -1615,10 +1616,11 @@ function viewer(source, marks, palette, which, layer = null) {
  * A map as a picture with its legend: what its two binaries hold, and where
  * the robot and its base were. `layer`, where there is one, makes what is drawn
  * over the picture of the cells of `rank_binary` that it is told of: where the
- * picture starts among them, how many there are and the colours. What is
- * returned is the nodes of the picture and what draws it anew.
+ * picture starts among them, how many there are and the colours. A `bare` one
+ * has the floor, the walls and the base alone, and not where its own run
+ * cleaned or the robot was. What is returned is the nodes of the picture and what draws it anew.
  */
-async function picture(map, which, layer = null) {
+async function picture(map, which, layer = null, bare = false) {
   const binaries = record(map.map);
   const places = record(map.robot);
   const notes = [];
@@ -1631,7 +1633,7 @@ async function picture(map, which, layer = null) {
   };
   const rank = await read('rank_binary');
   // The floor and the walls are worth showing without what was cleaned.
-  const real = await read('real_binary').catch((error) => {
+  const real = bare ? null : await read('real_binary').catch((error) => {
     notes.push(`The cleaned cells are not shown: ${error.message}.`);
     return null;
   });
@@ -1639,7 +1641,7 @@ async function picture(map, which, layer = null) {
   // (`recolour`), so that whatever draws with it draws in those from then on.
   const palette = { ...schemePalette() };
   // The robot last, so that it is drawn over the base it stands on.
-  const spots = { base: places.base, robot: places.pos };
+  const spots = { base: places.base, robot: bare ? null : places.pos };
   let made = paint(rank, real, spots, palette);
   const source = h('canvas', { width: made.width, height: made.height });
   const put = () => source.getContext('2d').putImageData(new ImageData(made.rgba, made.width, made.height), 0, 0);
@@ -1697,7 +1699,7 @@ async function loadMap(mine, id, pictured, which, editable) {
   try {
     if (status !== 200) throw new Error(answer?.error ?? 'no answer from the server');
     const layer = (grid) => trackLayer(mine, id, pictured, editable, grid);
-    const { nodes, repaint: redraw, recolour } = await picture(record(parsed(record(answer.map).map_json)), which, layer);
+    const { nodes, repaint: redraw, recolour } = await picture(record(parsed(record(answer.map).map_json)), which, layer, pictured.bare);
     node.replaceChildren(...nodes);
     pictured.repaint = redraw;
     pictured.recolour = recolour;
@@ -1722,7 +1724,9 @@ async function loadMap(mine, id, pictured, which, editable) {
  * fetched once for it. The zones and the no-go lines of a floor plan are drawn
  * over its picture, and are drawn on only in its block. Elsewhere `shown` says
  * which of them are: the zones by what the robot knows them by, and whether
- * the lines are.
+ * the lines are, and may have as `looks` one of ZONE_LOOKS to each of those
+ * zones. That of the run under way is `bare`, as what the map has of its own
+ * run would pass for this one's.
  */
 function drawing(mine, id, place = null, shown = null) {
   const key = place === null ? id : `${place} ${id}`;
@@ -1730,7 +1734,7 @@ function drawing(mine, id, place = null, shown = null) {
   if (!pictured) {
     // With what draws the picture anew once there is one, what does so in the colours of another scheme, and which of
     // the zones and lines it shows, where it does not show them all.
-    pictured = { id, node: h('div', { class: 'map-drawing' }), repaint: null, recolour: null, shown };
+    pictured = { id, node: h('div', { class: 'map-drawing' }), repaint: null, recolour: null, shown, bare: place === 'run' };
     mine.drawings.set(key, pictured);
     loadMap(mine, id, pictured, key, place === null);
   }
@@ -2190,6 +2194,10 @@ function boxed([x0, y0, x1, y1]) {
 const ZONE_LOOKS = {
   plain: { fill: 0.22, edge: 1.5 },
   drawn: { fill: 0.22, edge: 1.5, dashed: true },
+  // Those of the run under way: the one being cleaned, those that are done, and those still to come.
+  now: { fill: 0.5, edge: 2.5 },
+  done: { fill: 0.1, edge: 1 },
+  next: { fill: 0, edge: 1.5 },
 };
 
 /**
@@ -2430,7 +2438,8 @@ function trackLayer(mine, id, pictured, editable, { left, top, width, height, pa
         // The zone that is being drawn is where it is drawn now.
         if (!corners || (edit?.kind === 'zone' && zone.track_uuid === edit.track)) return;
         if (shown && !shown.zones.includes(zone.track_uuid)) return;
-        paintZone(pen, at, corners, zone.name, zoneColour(palette, n), palette, ratio);
+        const look = shown?.looks?.[shown.zones.indexOf(zone.track_uuid)] ?? 'plain';
+        paintZone(pen, at, corners, look === 'done' ? `✓ ${zone.name}` : zone.name, zoneColour(palette, n), palette, ratio, look);
       });
       const lines = edit?.kind === 'nogo' ? [...edit.lines, ...(stroke ? [stroke] : [])]
         : shown && !shown.nogo ? [] : linesOf(plan.nogo);
@@ -4541,50 +4550,16 @@ function clock(at, since) {
   return new Date(since).toDateString() === date.toDateString() ? time : `${numeric(at).split(' ')[0]} ${time}`;
 }
 
-/**
- * The last run as the robot gave its steps: when it started and whether on
- * the base, then the steps it reached, in the order of their times, each at
- * its time of day and how long after the first; those it did not reach are
- * not shown (user). Or a word for the robot having sent none.
- */
-function autonomy(robot) {
-  const sent = parsed(robot.autonomy_states);
-  if (sent == null) return none('Not reported');
-  if (isEmpty(sent)) return none('Empty');
-  const steps = AUTONOMY.map(([label, field]) => [label, robot[field]]);
-  // A step not reached is -1; one that is neither that nor a time is shown as sent, after the times.
-  const reached = steps.filter(([, value]) => value !== -1 && value != null);
-  const timed = reached.filter(([, value]) => Number.isFinite(value) && !Number.isNaN(new Date(value * 1000).getTime()))
-    .sort(([, one], [, other]) => one - other);
-  const odd = reached.filter((pair) => !timed.includes(pair));
-  const first = timed.length > 0 ? timed[0][1] * 1000 : null;
-  return [
-    rows([
-      ['Started', first === null ? none() : moment(new Date(first).toISOString())],
-      ['Started on base', flag(robot.autonomy_started_on_base)],
-    ]),
-    reached.length === 0 ? h('p', { class: 'timeline-none' }, none('No step reached'))
-      : h('ol', { class: 'timeline' },
-        timed.map(([label, value]) => {
-          const at = value * 1000;
-          return h('li', null,
-            h('span', null, label),
-            h('span', { class: 'timeline-at' },
-              at > first && h('span', { class: 'faint' }, `+${lasting(Math.round((at - first) / 1000))}`),
-              h('time', { datetime: new Date(at).toISOString(), title: fullTime(at) }, clock(at, first))));
-        }),
-        odd.map(([label, value]) => h('li', null, h('span', null, label), h('span', { class: 'timeline-at' }, plain(value))))),
-  ];
-}
-
-// What the robot can be asked of itself on the Debug tab: the ability, as the server takes it, what its button says,
+// What the robot can be asked of itself on the Debug tab: the ability, as the server takes it and its button says,
 // and what has to be known to read the answer. All of them only read.
 const QUERIES = [
-  ['state.show', 'Current state'],
-  ['info.abilities', 'Abilities'],
+  ['state.show'],
+  // Section 6.1 of the spec.
+  ['cleaning.show', 'Robots answer 503 when no run is under way.'],
+  ['info.abilities'],
   // Section 6.4 of the spec.
-  ['info.wifi', 'Wi-Fi', 'Only the SSID is real: robots give a fixed MAC and ip.'],
-  ['ota_update.show', 'Firmware update'],
+  ['info.wifi', 'Only the SSID is real: robots give a fixed MAC and ip.'],
+  ['ota_update.show'],
 ];
 
 /**
@@ -4593,13 +4568,13 @@ const QUERIES = [
  * state is shown again. A toast says why there was none, or that the robot did
  * not give what was asked for.
  */
-async function askQuery(mine, ability, label) {
+async function askQuery(mine, ability) {
   const job = mine.query;
   job.waiting = ability;
   drawRobot(mine);
   const address = `api/ask?${new URLSearchParams({ ...mine.robot, ability })}`;
   const [status, answer] = await ask(address, new AbortController(), COMMAND_TIMEOUT_MS, 'POST');
-  const went = outcome(label, status, answer);
+  const went = outcome(ability, status, answer);
   if (went.tone !== 'good') report(mine, 'query', went);
   job.waiting = null;
   if (status === 200) job.answer = answer;
@@ -4616,7 +4591,7 @@ function rawPanel(mine, robot) {
   const { answer, waiting } = job;
   const body = !answer ? robot.state_json : answer.body == null ? null : JSON.stringify(answer.body);
   const text = body == null ? null : pretty(body);
-  const note = answer && QUERIES.find(([ability]) => ability === answer.ability)?.[2];
+  const note = answer && QUERIES.find(([ability]) => ability === answer.ability)?.[1];
   const shown = waiting ?? answer?.ability ?? null;
   const head = answer ? [
     h('span', { class: 'mono' }, answer.ability),
@@ -4642,8 +4617,8 @@ function rawPanel(mine, robot) {
           drawRobot(mine);
         },
       }, 'Last state'),
-      QUERIES.map(([ability, label]) => {
-        const button = robotButton(job, robot, label, `query-${ability}`, () => askQuery(mine, ability, label));
+      QUERIES.map(([ability]) => {
+        const button = robotButton(job, robot, ability, `query-${ability}`, () => askQuery(mine, ability));
         button.setAttribute('aria-pressed', String(shown === ability));
         return button;
       })),
@@ -4656,20 +4631,229 @@ function rawPanel(mine, robot) {
 }
 
 /** What the robot's last state and its connection say, a panel to each subject. */
+// The actions a busy robot has while a run is under way, the way back to the base being the end of one.
+const RUN_ACTIONS = new Set(['cleaning', 'cleaning_standby', 'docking']);
+
+/** Whether the robot, going by its last state, may have a run under way: it is about one, or one was held up. */
+function running(robot) {
+  if (!robot.session) return false;
+  return robot.state === 'paused' || robot.state === 'error' || (robot.state === 'busy' && RUN_ACTIONS.has(robot.action));
+}
+
 /**
- * What the top block does not say: the last run. Its state, errors, charge,
- * dock and connection are pills there, the connection with a popover, and the
- * robot's own facts are in the popover of Info by its name.
+ * Ask the robot for its run where the tab that shows it is on screen and one
+ * may be under way: every RUN_POLL_MS, and at once when its connection, state
+ * or action is another than it was at the last time. Called at each poll.
  */
-function activityPanels(robot) {
-  return [panel('Last run', autonomy(robot), { wide: true })];
+function runDue(mine) {
+  const { run, body } = mine;
+  if (mine.tab !== 'activity' || !body) return;
+  if (!running(body.robot)) {
+    run.shown = null;
+    run.asked = null;
+    return;
+  }
+  const { session, state, action } = body.robot;
+  const asked = JSON.stringify([session.since, state, action]);
+  if (run.waiting || (run.asked === asked && Date.now() - run.at < RUN_POLL_MS)) return;
+  run.asked = asked;
+  run.at = Date.now();
+  askRun(mine);
+}
+
+/** Ask the robot, through the server, for the run under way. That is no press of a button, so no toast says how it went. */
+async function askRun(mine) {
+  const { run } = mine;
+  run.waiting = true;
+  const [status, answer] = await ask(`api/run?${new URLSearchParams(mine.robot)}`, new AbortController(), COMMAND_TIMEOUT_MS, 'POST');
+  run.waiting = false;
+  // Without an answer of the robot the last one stays. With any code but 200 it has no run: the spec has 503 for that.
+  if (status !== 200) return;
+  run.shown = answer.code === 200 && !isEmpty(record(answer.body)) ? answer.body : null;
+  drawRobot(mine);
+}
+
+/** The state of a run in the words of RUN_STATES. A robot that is paused gives `in_progress` still, and says that it is in its own state alone. */
+function runState(run, robot) {
+  const state = word(run.state);
+  return state === 'in_progress' && robot.state === 'paused' ? 'paused' : state;
+}
+
+/** Whether the robot is about its run now, and not on its way back from it, or can take it up again. */
+function cleaning(robot) {
+  return Boolean(robot.session) && (robot.state === 'paused' || (robot.state === 'busy' && robot.action !== 'docking' && RUN_ACTIONS.has(robot.action)));
+}
+
+/** A moment the robot gave in seconds, in milliseconds, or null for a step it did not reach, which is -1, and for what is no time. */
+function stepAt(value) {
+  return Number.isFinite(value) && value > 0 && !Number.isNaN(new Date(value * 1000).getTime()) ? value * 1000 : null;
+}
+
+/**
+ * What is known of the areas of the run whose steps the robot's state has,
+ * or null: while it is under way what the robot answers of it, and after that
+ * the map it uploaded at its end, which is the newest one. That is the run's
+ * where it ended after the run started. Its start would not do to know it by,
+ * as a run that was paused may give another.
+ */
+function runKnown(mine, robot, maps) {
+  const live = running(robot) ? mine.run.shown : null;
+  if (live !== null) {
+    return { live: true, given: live, runs: runsIn(live), floor: word(live.floorplan_uuid), paused: record(live.timing).paused };
+  }
+  const began = stepAt(robot.autonomy_cleaning_start);
+  // A robot uploads a map at every pause too, which is not the end of the run while it is about it.
+  if (began === null || cleaning(robot)) return null;
+  for (const row of maps) {
+    const map = record(parsed(row.map_json));
+    const timing = record(map.timing);
+    if (Date.parse(timing.end) >= began) {
+      return { live: false, row, given: map, runs: runsIn(map), floor: word(map.persistent_rank_uuid), paused: timing.pause };
+    }
+  }
+  return null;
+}
+
+// The icon of each step on the timeline, by its field.
+const STEP_ICONS = new Map([
+  ['autonomy_cleaning_start', 'play'],
+  ['autonomy_undocking', 'logout'],
+  ['autonomy_active_cleaning_session', 'sparkle'],
+  ['autonomy_docking_for_suspended', 'dock'],
+  ['autonomy_docking_successful_suspended', 'check'],
+  ['autonomy_suspended_charging_start', 'bolt'],
+  ['autonomy_undocking_after_suspended', 'logout'],
+  ['autonomy_active_cleaning_after_suspended', 'sparkle'],
+  ['autonomy_docking', 'dock'],
+  ['autonomy_docking_verify_base', 'dock'],
+  ['autonomy_docking_successful', 'check'],
+]);
+
+/** The icon of an area on the timeline: that of its state's pill, or, where that has none, one of its own. An area that is not started and is not the next has none. */
+function areaIcon(state) {
+  if (state === 'next') return 'hourglass';
+  if (state === 'not_started') return null;
+  return RUN_STATES.get(state)?.[1] ?? (state === 'canceled' ? 'cross' : 'pulse');
+}
+
+// The steps at which the robot is back for good, before which come the areas that it has not started.
+const HOMEWARD = ['autonomy_docking', 'autonomy_docking_verify_base', 'autonomy_docking_successful'];
+
+/**
+ * The run under way, or else the last one, on one timeline (user): the steps
+ * of it that the robot's state has, those it did not reach left out (user),
+ * and the areas it cleaned, in the order of their times. An area that is not
+ * started and, of a run under way, the step that ends it stand where they are
+ * to come, with no time. Beside it is a picture: of a run under way that of
+ * its floor plan with its zones, and after it the run's own map.
+ *
+ * The node of an area has the colour of its zone and an icon for its state
+ * (user). What a real robot (1.7.0) gives shapes what is shown: a pause is
+ * counted once it is over, and an area that is resumed starts anew, so no
+ * length of time is told of one.
+ */
+function runPanel(mine, body) {
+  const { robot, maps } = body;
+  const known = runKnown(mine, robot, maps);
+  const live = known?.live ?? false;
+  const runs = known?.runs ?? [];
+  const plans = plansOf(body);
+  const uuid = known?.floor ?? null;
+  const plan = uuid === null ? null : plans.find((each) => each.rank_uuid === uuid) ?? null;
+  const called = uuid === null ? null
+    : plan && mapText(plan.name, plan.start) !== null ? mapShown(plan.name, plan.start) : h('span', { title: uuid }, short(uuid));
+  const docking = robot.state === 'busy' && robot.action === 'docking';
+  const over = (run) => record(run.timing).end != null;
+  // Between two areas none is under way, and the first of those not started is the next, unless the robot is done with them.
+  const held = runs.some((run) => run.state !== 'not_started' && !over(run));
+  const next = !live || held || docking || record(known.given.timing).end != null ? -1 : runs.findIndex((run) => run.state === 'not_started');
+  const colours = schemePalette();
+  const place = (run) => (plan && word(run.track_uuid) !== null ? plan.zones.findIndex((zone) => zone.track_uuid === run.track_uuid) : -1);
+
+  // The steps. That the cleaning itself began is said by the areas, where they are known.
+  const steps = AUTONOMY
+    .filter(([, field]) => runs.length === 0 || field !== 'autonomy_active_cleaning_session')
+    .map(([label, field]) => ({ field, value: robot[field], at: stepAt(robot[field]), label: field !== 'autonomy_cleaning_start' ? label
+      : isOn(robot.autonomy_started_on_base) ? 'Started on the base' : isOff(robot.autonomy_started_on_base) ? 'Started off the base' : label }));
+  // The first area may give the start of the run as its own, when the robot had yet to leave its base.
+  const out = stepAt(robot.autonomy_active_cleaning_session) ?? stepAt(robot.autonomy_undocking);
+  const areas = runs.map((run, n) => {
+    const { start, end } = record(run.timing);
+    const [from, to] = [Date.parse(start), Date.parse(end)];
+    // An area that is not started has the beginning of 1970 for its start.
+    const at = !(from > 0) || run.state === 'not_started' ? null : out !== null && from < out && !(to < out) ? out : from;
+    return { run, n, at };
+  });
+  const reached = steps.filter(({ at }) => at !== null);
+  const line = [...reached, ...areas.filter(({ at }) => at !== null)].sort((one, other) => one.at - other.at);
+  const last = line.findLastIndex((each) => each.run);
+  const home = line.findIndex((each, n) => n > last && HOMEWARD.includes(each.field));
+  line.splice(home < 0 ? line.length : home, 0, ...areas.filter(({ at }) => at === null));
+  if (live) {
+    const coming = steps.find(({ field, at }) => at === null && (docking ? field === 'autonomy_docking_successful' : field === 'autonomy_docking'));
+    if (coming) line.push({ ...coming, coming: true });
+  }
+  // What is no time and does not say that a step was not reached is shown as the robot sent it.
+  line.push(...steps.filter(({ at, value }) => at === null && value !== -1 && value != null).map((step) => ({ ...step, odd: true })));
+
+  const first = reached.length > 0 ? Math.min(...reached.map(({ at }) => at)) : null;
+  // The first has the date where that is not today, and any other where it is not that of the first.
+  const time = (at) => h('time', { datetime: new Date(at).toISOString(), title: fullTime(at) }, clock(at, first === null || at === first ? Date.now() : first));
+  // The node of a line on the timeline. What the icon of an area means is said to a pointer that rests on it and to a screen reader.
+  const node = (glyph, text = null) => h('span', { class: 'node', role: text && 'img', 'aria-label': text, title: text }, glyph && icon(glyph));
+  const stepLine = ({ field, label, at, value, coming, odd }) => h('li', { class: coming && 'ahead' },
+    node(STEP_ICONS.get(field)),
+    h('span', null, label),
+    h('span', { class: 'timeline-at' },
+      odd ? plain(value) : at !== null && [at > first && h('span', { class: 'faint' }, `+${lasting(Math.round((at - first) / 1000))}`), time(at)].filter(Boolean)));
+  const areaLine = ({ run, n, at }) => {
+    const zone = place(run);
+    const state = n === next ? 'next' : live ? runState(run, robot) : word(run.state);
+    const set = record(run.settings);
+    const track = word(run.track_uuid);
+    const name = track === null ? (uuid === null ? 'No floor plan' : 'Whole floor plan')
+      : word(run.track_name) ?? (zone >= 0 ? word(plan.zones[zone].name) : null) ?? `zone ${short(track)}`;
+    const item = h('li', { class: `area${at === null ? ' ahead' : ''}` },
+      node(areaIcon(state), state ?? 'no state'),
+      h('div', { class: 'area-name' }, h('span', null, name),
+        h('span', { class: 'area-set' }, [word(set.mode), word(set.navigation_mode)].filter(Boolean).join(' · '))),
+      h('span', { class: 'timeline-at' }, at !== null && time(at)));
+    if (zone >= 0) item.style.setProperty('--mark', `rgb(${zoneColour(colours, zone)})`);
+    return item;
+  };
+  const list = line.length > 0 ? h('ol', { class: 'timeline' }, line.map((each) => (each.run ? areaLine(each) : stepLine(each))))
+    : h('p', { class: 'timeline-none' }, none(robot.autonomy_states == null ? 'Not reported' : 'No step reached'));
+
+  let picture = null;
+  if (live && plan) {
+    const zones = runs.filter((run) => place(run) >= 0);
+    const looks = zones.map((run) => (run.state === 'done' ? 'done' : run.state === 'not_started' || over(run) ? 'next' : 'now'));
+    // Whether the run minds the no-go lines the robot does not say, so they are not drawn.
+    picture = drawing(mine, plan.map_id, 'run', { zones: zones.map((run) => run.track_uuid), nogo: false, looks });
+  } else if (known && !live) {
+    // Should it have been made a floor plan since, its zones are none of this run.
+    picture = drawing(mine, known.row.id, 'last', { zones: [], nogo: false });
+  }
+  const title = live || cleaning(robot) ? 'Current run' : 'Last run';
+  const cleaned = areaOf(live ? runs.filter(over) : runs);
+  return panel(called ? [`${title} · `, h('span', { class: 'heading-name' }, called)] : title,
+    picture ? h('div', { class: 'slot-form' }, list, h('div', { class: 'slot-picture' }, picture)) : list, {
+      wide: true,
+      meta: [
+        word(known?.given.started_by) && ['Started by', known.given.started_by],
+        cleaned && ['Size', cleaned],
+        typeof known?.paused === 'number' && known.paused > 0 && ['Paused for', lasting(known.paused)],
+      ].filter(Boolean),
+      // A pause is on the node of the area it is in.
+      tools: live && docking && pill('accent', 'returning to base', 'dock'),
+    });
 }
 
 // The tabs of a robot's page, in the order they stand in: the name the view
 // keeps each under, its label, and what builds its panels from the view and
 // the server's answer. Only the one that is shown is built.
 const TABS = [
-  ['activity', 'Activity', (mine, { robot }) => activityPanels(robot)],
+  ['activity', 'Activity', (mine, body) => runPanel(mine, body)],
   ['schedule', 'Schedule', (mine, body) => schedulePanel(mine, body)],
   ['maps', 'Maps', (mine, body) => mapPanels(mine, body)],
   ['settings', 'Settings', (mine, { robot }) => settingsPanel(mine, robot)],
@@ -4700,6 +4884,7 @@ function choose(mine, name) {
   // A selection would hold the page as it is, and the press has to show.
   getSelection().removeAllRanges();
   settingsDue(mine);
+  runDue(mine);
   drawRobot(mine);
   app.querySelector(`[data-focus="tab-${name}"]`)?.focus();
 }
@@ -4849,7 +5034,7 @@ function drawRobot(mine) {
   const data = [
     body.robot, body.events, body.more, body.maps, body.more_maps, body.floorplans, body.floorplan_maps, body.tracks,
     body.map_names, body.logs, body.more_logs, body.diagnostics, mine.logs, mine.tab, mine.naming, mine.mapNaming, mine.mapDeleting, mine.command, mine.accepted, mine.start,
-    mine.schedule, mine.settings, mine.query, mine.floors, mine.tracks, mine.deleting,
+    mine.schedule, mine.settings, mine.query, mine.run.shown, mine.floors, mine.tracks, mine.deleting,
     // For the colours of the zones beside the pictures of floor plans.
     scheme(),
   ];
@@ -4950,6 +5135,7 @@ function show(mine, status, body) {
       const since = body.robot.session?.since;
       if (since && mine.schedule.asked !== since) askSchedule(mine, 'show', 'Schedule');
       settingsDue(mine);
+      runDue(mine);
       drawRobot(mine);
     } else if (!mine.bind) {
       mine.body = body;
@@ -5039,6 +5225,9 @@ function navigate() {
     settings: { asked: null, waiting: null, shown: {}, drafts: {} },
     // What the robot is being asked of itself on the Debug tab, by its ability, and the server's answer to that, or null while the last state is shown.
     query: { waiting: null, answer: null },
+    // The run under way as the robot last gave it, or null for none; whether it is being asked for it; and when it last was,
+    // with the connection, state and action it had then.
+    run: { shown: null, waiting: false, asked: null, at: 0 },
     // Whether the robot has yet to answer what was asked of it about a floor plan.
     floors: { waiting: false },
     // The same for the zones and no-go lines of a floor plan, and what the popover that draws them has, while it is open.

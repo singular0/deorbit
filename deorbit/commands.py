@@ -42,7 +42,7 @@ NAVIGATION_MODES = ("normal", "gentle")
 # spec). Nothing else is sent by its name alone: among the abilities are a
 # factory reset and one that moves the robot to another server. The page's
 # script lists the same.
-QUERIES = ("state.show", "info.abilities", "info.wifi", "ota_update.show")
+QUERIES = ("state.show", "cleaning.show", "info.abilities", "info.wifi", "ota_update.show")
 
 # Whose log files a robot can be asked for (section 6.4). The page's script lists the same.
 LOG_TYPES = ("all", "robot", "system")

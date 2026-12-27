@@ -236,6 +236,7 @@ class Web:
             "/api/schedule": self._schedule,
             "/api/settings": self._settings,
             "/api/ask": self._ask,
+            "/api/run": self._run,
             "/api/floorplan": self._floorplan,
             "/api/track": self._track,
             "/api/name": self._rename,
@@ -484,6 +485,14 @@ class Web:
         except ValueError as exc:
             return 400, _JSON, _json({"error": str(exc)})
         return await self._call(_named(asked), ability, params)
+
+    async def _run(self, query: str) -> tuple[int, str, bytes]:
+        """Ask a robot for the run under way, and answer as for a command.
+
+        An open page asks this every few seconds of a run, so nothing of it is
+        kept, not even the event. A robot with no run answers 503 (section 6.1 of the spec).
+        """
+        return await self._call(_named(parse_qs(query)), "cleaning.show", {}, quiet=True)
 
     async def _floorplan(self, query: str) -> tuple[int, str, bytes]:
         """Have a robot keep a map it uploaded as a floor plan, or drop a floor plan, as the query says, and answer as for a command."""
@@ -794,19 +803,21 @@ class Web:
         noted: Callable[[], bool] | None = None,
         then: Callable[[object], Awaitable[dict[str, object]]] | None = None,
         done: tuple[int, ...] = (200,),
+        quiet: bool = False,
     ) -> tuple[int, str, bytes]:
         """Invoke an ability on a robot's live session, and answer with what the robot said or why it said nothing.
 
         ``noted`` writes to the database what the robot has done once it answers with a code of ``done``, and says
         whether that was written. ``then`` is what else that takes of the robot, whether or not it was, and gives fields
         to add to the answer; it is given the robot's code, 200 or the 500 that may follow a change made in part.
+        ``quiet`` is as ``Session.call`` has it.
         """
         session = self._sessions.get(robot)
         if session is None:
             return 409, _JSON, _json({"error": "the robot is not connected"})
         sent, started = now(), time.monotonic()
         try:
-            answer = await session.call(ability, params, timeout=_COMMAND_TIMEOUT, origin="the web UI")
+            answer = await session.call(ability, params, timeout=_COMMAND_TIMEOUT, origin="the web UI", quiet=quiet)
         except TimeoutError:
             return 504, _JSON, _json({"error": f"the robot did not answer within {_COMMAND_TIMEOUT:g} s"})
         except OSError as exc:  # the session ended first

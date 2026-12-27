@@ -2010,7 +2010,40 @@ class QueryTests(WebTestCase):
         await self.start()
         _, _, script = await self.fetch("/app.js")
         listed = re.search(r"^const QUERIES = \[\n(.*?)^\];", script.decode(), re.M | re.S)[1]
-        self.assertEqual(tuple(re.findall(r"^  \['([\w.]+)', ", listed, re.M)), QUERIES)
+        self.assertEqual(tuple(re.findall(r"^  \['([\w.]+)'", listed, re.M)), QUERIES)
+
+
+class RunTests(WebTestCase):
+    """``POST /api/run``, which is what the Activity tab of a robot's page asks a robot for its run under way through."""
+
+    BOARD1 = "/api/run?vendor=n&serial=board1"
+
+    async def test_run_is_passed_on_and_not_logged(self) -> None:
+        await self.start()
+        robot, _ = await self.login()
+        # The second is what a robot with no run answers, which is no fault of it.
+        for answer in ({"code": 200, "body": {"started_by": "app", "runs": []}}, {"code": 503, "body": {}}):
+            with self.subTest(answer=answer), self.assertNoLogs("deorbit", "INFO"):
+                request, told = await self.answered(robot, self.BOARD1, answer)
+                self.assertEqual((request["type"], request["body"]), ("request", {"ability": "cleaning.show"}))
+                self.assertEqual(told, (200, {"ability": "cleaning.show", **answer}))
+        events = self.server.store.events(self.ROBOT, 10)
+        self.assertEqual([event["kind"] for event in events], ["login"])
+
+    async def test_console_has_it_at_the_debug_level(self) -> None:
+        await self.start()
+        robot, _ = await self.login()
+        with self.assertLogs("deorbit.session", "DEBUG") as logs:
+            await self.answered(robot, self.BOARD1, {"code": 503, "body": {}})
+        self.assertTrue(any(line.startswith("DEBUG:deorbit.session:[n/board1] cleaning.show from the web UI: 503 after ")
+                            for line in logs.output))
+
+    async def test_who_may_ask(self) -> None:
+        await self.start()
+        self.assertEqual(await self.command(self.BOARD1), (409, {"error": "the robot is not connected"}))
+        status, _ = await self.command(self.BOARD1, ("Host: localhost:8080", "Origin: http://elsewhere.example"))
+        self.assertEqual(status, 403)
+        self.assertEqual((await self.fetch(self.BOARD1))[0], 405)
 
 
 class DiagnosticsTests(WebTestCase):

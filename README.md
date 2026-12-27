@@ -47,6 +47,7 @@ reports is stored in a database on your machine.
 | Let in only robots whose key you have | ✅ | Off by default: see [Robot keys](#robot-keys). |
 | Robot list and status | ✅ | |
 | Start, pause, resume and cancel a cleaning | ✅ | |
+| Progress of the cleaning under way | ✅ | |
 | Return to base | ✅ | |
 | Cleaning schedule | ✅ | |
 | Maps of past cleanings | ✅ | |

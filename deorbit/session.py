@@ -71,7 +71,7 @@ class Session:
         # answer, since when, the ability asked for, and the ability with who
         # asked for it, as the log names the call. Requests from the
         # robot are answered inline, so that direction needs no bookkeeping.
-        self._pending: dict[str, tuple[asyncio.Future, float, str, str]] = {}
+        self._pending: dict[str, tuple[asyncio.Future, float, str, str, bool]] = {}
         self._close_reason: str | None = None
         self.ip = address[0]
         self.peer = f"{address[0]}:{address[1]}"
@@ -130,7 +130,7 @@ class Session:
         self._writer.transport.abort()
 
     async def call(
-        self, ability: str, params: dict | None = None, *, timeout: float = 30.0, origin: str | None = None
+        self, ability: str, params: dict | None = None, *, timeout: float = 30.0, origin: str | None = None, quiet: bool = False
     ) -> dict:
         """Invoke a robot ability and return the robot's response message.
 
@@ -138,15 +138,18 @@ class Session:
         ``ConnectionError`` if the session closes first. The event log gets
         the call, and the response once there is one. The console gets the
         answer, or a warning that there was none, naming ``origin`` as who
-        asked, such as "the web UI".
+        asked, such as "the web UI". A ``quiet`` call is one made over and
+        over: the event log gets nothing of it, and the console the answer
+        only at the debug level, whatever its code.
         """
         call_id = str(uuid.uuid4())
         future = asyncio.get_running_loop().create_future()
         asked = ability if origin is None else f"{ability} from {origin}"
-        self._pending[call_id] = (future, time.monotonic(), ability, asked)
+        self._pending[call_id] = (future, time.monotonic(), ability, asked, quiet)
         try:
             body = {**(params or {}), "ability": ability}
-            self._server.store.add_event(self.robot, "call", body=_redact(body))
+            if not quiet:
+                self._server.store.add_event(self.robot, "call", body=_redact(body))
             await self._send_json({"type": "request", "id": call_id, "body": body}, f"request {asked} id={call_id}")
             async with asyncio.timeout(timeout):
                 return await future
@@ -239,13 +242,14 @@ class Session:
         if pending is None:
             self._trace(logging.WARNING, f"<- response {code!r} id={call_id!r} (no such call pending)", message)
             return
-        future, started, ability, asked = pending
+        future, started, ability, asked, quiet = pending
         # Anything but 200 is the robot not doing what it was asked.
-        level = logging.INFO if code == 200 else logging.WARNING
+        level = logging.DEBUG if quiet else logging.INFO if code == 200 else logging.WARNING
         self._trace(level, f"{asked}: {code!r} after {(time.monotonic() - started) * 1000:.0f} ms", message)
-        # The ability is noted with it: a response names only the ID of its call.
-        noted = {"ability": ability, "code": code, "body": _redact(message.get("body"))}
-        self._server.store.add_event(self.robot, "response", body=noted)
+        if not quiet:
+            # The ability is noted with it: a response names only the ID of its call.
+            noted = {"ability": ability, "code": code, "body": _redact(message.get("body"))}
+            self._server.store.add_event(self.robot, "response", body=noted)
         if not future.done():
             future.set_result(message)
 
