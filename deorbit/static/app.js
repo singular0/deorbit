@@ -4673,10 +4673,17 @@ async function askRun(mine) {
   drawRobot(mine);
 }
 
-/** The state of a run in the words of RUN_STATES. A robot that is paused gives `in_progress` still, and says that it is in its own state alone. */
+/**
+ * The state of a run under way in the words of RUN_STATES. A robot that is
+ * paused gives `in_progress` still, and says that it is in its own state
+ * alone. It gives that as well for a run that has an end and was not done,
+ * which is `ended` here once the robot is no more about it.
+ */
 function runState(run, robot) {
   const state = word(run.state);
-  return state === 'in_progress' && robot.state === 'paused' ? 'paused' : state;
+  if (state !== 'in_progress') return state;
+  if (robot.state === 'paused') return 'paused';
+  return record(run.timing).end != null && !cleaning(robot) ? 'ended' : state;
 }
 
 /** Whether the robot is about its run now, and not on its way back from it, or can take it up again. */
@@ -4733,6 +4740,7 @@ const STEP_ICONS = new Map([
 function areaIcon(state) {
   if (state === 'next') return 'hourglass';
   if (state === 'not_started') return null;
+  if (state === 'ended') return 'minus';
   return RUN_STATES.get(state)?.[1] ?? (state === 'canceled' ? 'cross' : 'pulse');
 }
 
@@ -4827,7 +4835,7 @@ function runPanel(mine, body) {
   let picture = null;
   if (live && plan) {
     const zones = runs.filter((run) => place(run) >= 0);
-    const looks = zones.map((run) => (run.state === 'done' ? 'done' : run.state === 'not_started' || over(run) ? 'next' : 'now'));
+    const looks = zones.map((run) => (run.state === 'done' ? 'done' : ['in_progress', 'paused'].includes(runState(run, robot)) || (run.state !== 'not_started' && !over(run)) ? 'now' : 'next'));
     // Whether the run minds the no-go lines the robot does not say, so they are not drawn.
     picture = drawing(mine, plan.map_id, 'run', { zones: zones.map((run) => run.track_uuid), nogo: false, looks });
   } else if (known && !live) {
@@ -4835,7 +4843,8 @@ function runPanel(mine, body) {
     picture = drawing(mine, known.row.id, 'last', { zones: [], nogo: false });
   }
   const title = live || cleaning(robot) ? 'Current run' : 'Last run';
-  const cleaned = areaOf(live ? runs.filter(over) : runs);
+  // The size of one still `in_progress` is 0 whatever was cleaned.
+  const cleaned = areaOf(live ? runs.filter((run) => over(run) && run.state !== 'in_progress') : runs);
   return panel(called ? [`${title} · `, h('span', { class: 'heading-name' }, called)] : title,
     picture ? h('div', { class: 'slot-form' }, list, h('div', { class: 'slot-picture' }, picture)) : list, {
       wide: true,
