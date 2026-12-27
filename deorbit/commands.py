@@ -1,4 +1,4 @@
-"""What the web UI and Home Assistant can send a robot: its commands, the asking for its log files and the changes to its schedule, its floor plans, their zones and no-go lines and its settings, each an ability invoked through ``Session.call``."""
+"""What the web UI and Home Assistant can send a robot: its commands, the asking for its log files and the changes to its schedule, its floor plans, their zones and no-go lines and its settings, and what it can be asked of itself, each an ability invoked through ``Session.call``."""
 
 import base64
 import json
@@ -36,6 +36,13 @@ COMMANDS: dict[str, tuple[str, dict]] = {
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 MODES = ("eco", "turbo", "auto", "max")
 NAVIGATION_MODES = ("normal", "gentle")
+
+# What a robot can be asked of itself, for whoever looks into what is wrong with
+# it: abilities that take nothing and only read (sections 6.1 and 6.4 of the
+# spec). Nothing else is sent by its name alone: among the abilities are a
+# factory reset and one that moves the robot to another server. The page's
+# script lists the same.
+QUERIES = ("state.show", "info.abilities", "info.wifi", "ota_update.show")
 
 # Whose log files a robot can be asked for (section 6.4). The page's script lists the same.
 LOG_TYPES = ("all", "robot", "system")
@@ -687,6 +694,11 @@ def settings(action: str, value: str) -> tuple[str, dict]:
     except (ValueError, RecursionError):  # as for an event of a schedule
         raise ValueError("value must be JSON") from None
     return f"settings.{action}", _SETTERS[setting](given)
+
+
+def question(ability: str) -> tuple[str, dict]:
+    """The ability that asks a robot something of itself and what is sent with it, which is nothing, or a ``ValueError`` that says what is wrong."""
+    return _among(ability, QUERIES, "ability"), {}
 
 
 def _day(value: str, where: str) -> str:

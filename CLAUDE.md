@@ -75,6 +75,7 @@ The web UI lists robots and shows each one's state, events and maps as pictures.
 - read and change language, force floor plan and automatic updates;
 - name robots and maps (only this server knows names), delete a map from this server, delete a robot;
 - promote an uploaded map to a floor plan, replace or demote one, and draw zones and no-go lines on it;
+- ask a robot what it says of itself (state, abilities, Wi-Fi, firmware update) and show the raw answer;
 - ask a robot for its log files of some days, and download or delete the ones that came;
 - bind a robot to this server over WebUSB.
 
@@ -82,10 +83,11 @@ Home Assistant gets the robots over MQTT discovery: a vacuum (start, pause, stop
 
 What has met a real robot (firmware 1.7.0); everything else only the tests' scripted robot:
 
-- Commands: accepted start, pause, resume, cancel, return to base, and a start chosen in the Start menu. `utilities.find_me` has not been sent.
+- Commands: accepted start, pause, resume, cancel, return to base, and a start chosen in the Start menu. It answered `utilities.find_me` with 200.
 - Schedule: answered `scheduling.show` and accepted `scheduling.update`; `scheduling.add` and `scheduling.delete` not sent, nor an event of several zones.
-- Floor plans: accepted `maps.promote_floorplan` and `maps.save_track`, then acknowledged a start on that zone and raised `pm_load_fail`: the zone was an 8-bit file of maxval 255, which the robot's 16-bit track reader refuses. No zone or no-go lines drawn as they now are have been sent, nor a promotion in place of another floor plan (`old_rank_uuid`), nor `maps.delete_track`. It accepted `maps.demote_floorplan`.
+- Floor plans: accepted `maps.promote_floorplan` and `maps.save_track`, then acknowledged a start on that zone and raised `pm_load_fail`: the zone was an 8-bit file of maxval 255, which the robot's 16-bit track reader refuses. No zone or no-go lines drawn as they now are have been sent, nor a promotion in place of another floor plan (`old_rank_uuid`). It accepted `maps.demote_floorplan` and `maps.delete_track`.
 - Settings: answered `settings.robot_language`, `settings.cleaning_options` and `settings.ota_updates`; failed `settings.sounds` and `settings.set_sounds`, neither sent any more, with a 503; accepted `settings.set_ota_updates`. The other two setters have not been sent.
+- Debug tab: `state.show`, `info.abilities`, `info.wifi` and `ota_update.show` have not been sent.
 - `info.robot`, sent after every login, has not met a real robot, so neither has the model read from its serial.
 - No real robot has been deleted while connected.
 - `logs.request_upload` has not been sent, so whether a robot uploads to a plain `http://` URL is not known.
@@ -103,7 +105,7 @@ What has met a real robot (firmware 1.7.0); everything else only the tests' scri
 | `store.py` | SQLite: states, heartbeats, events, maps, floor plans, tracks, names, identities, log files |
 | `uploads.py` | log files: which are expected, their URLs, receiving, keeping and deleting them |
 | `server.py` | TLS listener, one live session per robot, deleting a robot |
-| `commands.py` | builds and checks what the web UI and Home Assistant send: commands, schedule events, settings, floor plans, zones and no-go lines |
+| `commands.py` | builds and checks what the web UI and Home Assistant send: commands, schedule events, settings, questions to a robot of itself, floor plans, zones and no-go lines |
 | `mqtt.py` | Home Assistant over an MQTT broker |
 | `web.py` | HTTP listener: static files, JSON API, POST endpoints |
 | `static/` | the web UI: `index.html`, `app.css`, `app.js`, `map.js` (map binaries), `theme.js` (colour scheme), four USB binding helpers |
@@ -194,6 +196,12 @@ The robot protocol is not HTTP: a persistent TLS connection carrying frames of a
 - `_SETTERS` checks each value: exactly the setter's fields, all of them. A `language` is any non-empty text; the robot matches it against `available_languages`.
 - A real robot gave language `en` without `gender`, among `en`, `en-gb`, `de`, `es`, `fr-ca`, `fr-fr`, `it`, `ja`, `nl`, `pt-pt`, `sv`, `zh-hans`, `zh-hant`; `{"force_floorplan":false}`; `{"auto":true}`; and a 503 internal error to `settings.sounds` and `settings.set_sounds`.
 
+### Asking a robot of itself (`commands.question`, `Web._ask`)
+
+- For the Debug tab (user). `QUERIES` is a fixed list of abilities that take nothing and only read. No free-form command (mine, agreed by the user): `settings.factory_reset` and `utilities.switch_env` would be a typo away.
+- The answer is shown and logged as an event, not kept: a `state.show` answer does not replace the last state, so the two can be compared.
+- `info.wifi`: only `SSID` is real, `MAC` and `ip` being fixed (6.4), which the page says under the answer.
+
 ### Floor plans (`commands.floorplan`, `Web._floorplan`)
 
 - Promote, update (replace) and demote (user). `update` keeps the zones (user, 2026-12-27): it sends `maps.promote_floorplan` with `old_rank_uuid`, never `maps.update_floorplan`, which deletes every zone (6.3). That promotion drops the no-go lines it is not given, so the server draws the old floor plan's again on the new map and sends them as a new track (a new UUID, my caution: the order in which a robot drops the old and adds the new is not given). Lines that do not fit on the new map are a 400. Zones and lines keep their cells: on the user's maps the base of a run on a floor plan was up to about 0.2 m from where that plan has it, and that of other runs about 0.5 m, so the page's question warns where the map's run was not on the floor plan replaced. The server sends back a map the robot uploaded: its `rank_uuid`, both binaries as uploaded, and of `robot.base` only `x`, `y`, `dir` (a robot refuses extra keys). `date_created` is the map's `timing.end` (my choice: 6.3 asks only for a valid UTC timestamp); one not `YYYY-MM-DDTHH:MM:SSZ` is refused (`_ended`). A promotion has `nogo_track` `null` and `cleaning_tracks` `[]`, as a robot's own (6.3).
@@ -254,7 +262,7 @@ The robot protocol is not HTTP: a persistent TLS connection carrying frames of a
 - Everything a robot sent reaches the DOM as text nodes. The CSP forbids inline script, inline style and `data:` images: no `style` attributes in `index.html`; set `element.style`.
 - `draw` does nothing while text is selected (`selecting`), an `input`/`select` has focus (`entering`) or a map is dragged (`dragging`), since a new page would take the canvas out. So a handler whose result must show clears the selection and moves focus to a button before drawing. The bind page is the exception (`drawBind`).
 - A held-back button uses `aria-disabled` (keeps focus) with the reason in `title`, never `disabled`. `robotButton` is the shared button for a call to a connected robot.
-- Must match the server, each checked by a test: `COMMANDS`, `COMMAND_TIMEOUT_MS` (longer than `_COMMAND_TIMEOUT`), `TRACK_TIMEOUT_MS` (longer than that and twice `_SCHEDULE_TIMEOUT`), `EVENTS_MAX`, `MAPS_MAX`, `LOGS_MAX`, `LOG_TYPES`, `NAME_MAX`, `DAYS`, `MODES`, `NAVIGATION_MODES`, `SETTINGS` (in order), `ZONES_MAX`.
+- Must match the server, each checked by a test: `COMMANDS`, `COMMAND_TIMEOUT_MS` (longer than `_COMMAND_TIMEOUT`), `TRACK_TIMEOUT_MS` (longer than that and twice `_SCHEDULE_TIMEOUT`), `EVENTS_MAX`, `MAPS_MAX`, `LOGS_MAX`, `LOG_TYPES`, `NAME_MAX`, `DAYS`, `MODES`, `NAVIGATION_MODES`, `SETTINGS` and `QUERIES` (in order), `ZONES_MAX`.
 - Shared styles are custom properties on `:root` in `app.css` (`--radius*`, `--control`, `--control-sm`, `--text-*`); rules use them, not numbers of their own. Buttons share one base and differ by colour: `.command` primary, `.button` secondary, `.button.tool` an icon, `.button.danger`. A panel's `h2` is sentence case; uppercase labels are for `h3` and table columns.
 - The page asks for 25 events, 10 maps and 25 log files, that many more each time older ones are shown.
 - No automated tests for the page: it is checked in a browser against a database of robots in several states. `map.js` touches no document and runs under Node, which is how it was checked against real maps.
@@ -265,7 +273,7 @@ The robot protocol is not HTTP: a persistent TLS connection carrying frames of a
 - Colour scheme: Light, Dark, Auto (default) at the top right, kept in `localStorage` as `deorbit-theme`. `theme.js`, the one classic head script, sets `data-scheme` before first paint; the stylesheet is dark on `:root`, light on `[data-scheme="light"]`. Map canvases repaint in the other `PALETTES` on change.
 - The bar: the name (link to the list), All robots after it with no arrow on every page but the list, the server's live indicator, the Home Assistant indicator (only with MQTT set; green without the beat when connected, red after a failed try), the scheme switch last.
 - The list: a card per robot with the name alone, an arrow to its page, and its pills; Bind a robot in the heading, disabled without WebUSB.
-- A robot's page: a top block of the name (with Info, Rename, Delete as icons alone at its right), the pills and the commands, then the tabs: Activity (Last run alone), Schedule, Maps, Settings, Events, Logs (added with the log files, its place mine), Debug (the last state, whole, no explanation). The tab is not in the address. No explanations over tables.
+- A robot's page: a top block of the name (with Info, Rename, Delete as icons alone at its right), the pills and the commands, then the tabs: Activity (Last run alone), Schedule, Maps, Settings, Events, Logs (added with the log files, its place mine), Debug (user: one panel, Raw data, a button for the last state, shown first, and one per question to the robot, over what the pressed one gave: the state whole with when it was received, or the answer with its code and time taken; Copy). The tab is not in the address. No explanations over tables.
 - A robot is called by its name, else its serial; the address stays vendor and serial. Info opens the Robot popover: vendor, model (`D10 (N212)`), serial (the robot's own), board serial (in capitals), firmware (the login's, else the last one kept), base type, and the cleaning centre's facts only for `base_type` `cleaning_center`.
 - Pills, in order, on the card and the top block: presence (Offline with when last heard; on the robot page a button opening the Connection popover), state (tone and icon per state in `STATES`/`ACTIONS`, the action after a line unless `invalid`), one per error (yellow Warning for severity `warning`, red Error otherwise, the code after a line), Docked, the cleaning centre's (only for `cleaning_center`; a bag status of the text `"NULL"` is none), battery ("Battery: 90%", yellow from 40%, red from 15%, charging or quick boost after a line).
 - Last run: when the run started and whether on the base, then the `AUTONOMY` steps reached in time order; steps at -1 are not shown.
@@ -344,6 +352,7 @@ curl -X POST -G -H 'Origin: http://localhost:8080' 'http://localhost:8080/api/tr
 | `/api/command` | `command`: `start`, `pause`, `resume`, `cancel`, `return_to_base` or `find_me`; a start may add `runs=JSON` | the ability of `COMMANDS` |
 | `/api/schedule` | `action=show`; `add` with `event=JSON` without `id`; `update` with `event` with its `id`; `delete` with `id=N` | `scheduling.*` |
 | `/api/settings` | `action=robot_language`, `cleaning_options` or `ota_updates` to read; `set_<name>` with `value=JSON` | `settings.*` |
+| `/api/ask` | `ability=state.show`, `info.abilities`, `info.wifi` or `ota_update.show` | that ability |
 | `/api/floorplan` | `action=promote` with `map=N`; `update` with `map=N`, `old_rank_uuid=U`; `demote` with `rank_uuid=U` | `maps.promote_floorplan` for the first two, `maps.demote_floorplan` |
 | `/api/track` | `action=zone` with `rank_uuid=U`, `zone=JSON`, and `track_uuid=T` to change one; `nogo` with `rank_uuid=U`, `lines=JSON`; `delete` with `track_uuid=T` | `maps.save_track`, `maps.delete_track` |
 | `/api/logs` | `from=D`, `to=D` (`YYYY-MM-DD`, both included), `type=all`, `robot` or `system` | `logs.request_upload` |
@@ -353,7 +362,7 @@ curl -X POST -G -H 'Origin: http://localhost:8080' 'http://localhost:8080/api/tr
 | `/api/map_delete` | `id=N` | nothing: deletes the map and its name |
 | `/api/delete` | — | deletes the robot |
 
-Calls to a robot answer 200 when it answers, with `ability`, the robot's `code` and `body`, `sent`, and for a changed zone the robot accepted `modes_kept` (whether its scheduled runs are known to have their modes; also after the robot's 500); otherwise an `error` with 400 (request refused, saying why), 403 (another site), 409 (not connected), 504 (no answer in 10 s), 502 (connection ended first). `/api/floorplan` and `/api/track` add 404 (map, floor plan or zone not in the database) and 503 (robot accepted, database not written; resend). Names: 200 with `name` as kept (`null` for none), 400 (over 64 characters or a control character), 404, 503. `/api/map_delete`: 200 `{}`, 404, 409 (a floor plan's map, or one being made one), 503. `/api/delete`: 200 `{}`, 404, 503 (still listed; resend). `/api/logs` adds 409 for a server robots cannot upload to. `/api/log_delete`: 200 `{}`, 400, 404, 503.
+Calls to a robot answer 200 when it answers, with `ability`, the robot's `code` and `body`, `sent`, `took` (milliseconds until the robot answered), and for a changed zone the robot accepted `modes_kept` (whether its scheduled runs are known to have their modes; also after the robot's 500); otherwise an `error` with 400 (request refused, saying why), 403 (another site), 409 (not connected), 504 (no answer in 10 s), 502 (connection ended first). `/api/floorplan` and `/api/track` add 404 (map, floor plan or zone not in the database) and 503 (robot accepted, database not written; resend). Names: 200 with `name` as kept (`null` for none), 400 (over 64 characters or a control character), 404, 503. `/api/map_delete`: 200 `{}`, 404, 409 (a floor plan's map, or one being made one), 503. `/api/delete`: 200 `{}`, 404, 503 (still listed; resend). `/api/logs` adds 409 for a server robots cannot upload to. `/api/log_delete`: 200 `{}`, 400, 404, 503.
 
 A log file is its `logs` row with a `state`: `received`, `failed` (`error` says why), `waiting` (its URL is still good) or `missing`. `PUT /logs/<token>` is for robots alone: 200, 400 (broke off), 404 (no such URL, or too old), 409 (being sent already), 411, 413, 500.
 

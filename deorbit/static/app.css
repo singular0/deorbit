@@ -2144,6 +2144,42 @@ td.cell-clock {
   margin-top: 16px;
 }
 
+/* ---- What a robot is asked of itself ---- */
+
+.query-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* The button of what is shown under them. */
+.query-tools > [aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
+.query-tools + * {
+  margin-top: 16px;
+}
+
+/* When the state came, or what was asked, the code of the answer, how long it took and when it was asked. */
+.query-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-bottom: 10px;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.query-note {
+  margin: 10px 0 0;
+  color: var(--faint);
+  font-size: var(--text-sm);
+}
+
 /* ---- Nothing to show, or not yet ---- */
 
 .empty {

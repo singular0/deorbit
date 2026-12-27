@@ -54,12 +54,12 @@ let clockOffset = 0;
 // of them are open, the pictures of the maps that have been, the name being
 // entered for it, whether the name of a map is being saved, the command last
 // sent from it and when the robot last accepted one, the robot's schedule and
-// its settings and what is being done to them, what is being asked of the
-// robot about a floor plan, what is being drawn of the zones and no-go lines
-// of one, whether the robot is being deleted, on the page that binds a robot
-// the run it shows, the server's last answer, what was last drawn and the
-// fetch under way. Navigating makes a new one, and a
-// fetch that returns to find its view replaced drops the result.
+// its settings and what is being done to them, what it was asked of itself
+// and answered, what is being asked of the robot about a floor plan, what is
+// being drawn of the zones and no-go lines of one, whether the robot is being
+// deleted, on the page that binds a robot the run it shows, the server's last
+// answer, what was last drawn and the fetch under way. Navigating makes a new
+// one, and a fetch that returns to find its view replaced drops the result.
 let view = null;
 
 // The canvas of a map that is being dragged about or drawn on, which a new page
@@ -4577,13 +4577,82 @@ function autonomy(robot) {
   ];
 }
 
-/** The whole state as the robot last sent it. */
-function rawState(robot) {
-  const state = robot.state_json == null ? null : pretty(robot.state_json);
-  return panel('Last state received', state == null ? none('The robot has not sent a state yet.') : code(state), {
-    wide: true,
-    tools: state != null && copyButton(state),
-  });
+// What the robot can be asked of itself on the Debug tab: the ability, as the server takes it, what its button says,
+// and what has to be known to read the answer. All of them only read.
+const QUERIES = [
+  ['state.show', 'Current state'],
+  ['info.abilities', 'Abilities'],
+  // Section 6.4 of the spec.
+  ['info.wifi', 'Wi-Fi', 'Only the SSID is real: robots give a fixed MAC and ip.'],
+  ['ota_update.show', 'Firmware update'],
+];
+
+/**
+ * Ask the robot, through the server, what `ability` gives. The view's `query`
+ * keeps the answer, whatever its code, until the next one or until the last
+ * state is shown again. A toast says why there was none, or that the robot did
+ * not give what was asked for.
+ */
+async function askQuery(mine, ability, label) {
+  const job = mine.query;
+  job.waiting = ability;
+  drawRobot(mine);
+  const address = `api/ask?${new URLSearchParams({ ...mine.robot, ability })}`;
+  const [status, answer] = await ask(address, new AbortController(), COMMAND_TIMEOUT_MS, 'POST');
+  const went = outcome(label, status, answer);
+  if (went.tone !== 'good') report(mine, 'query', went);
+  job.waiting = null;
+  if (status === 200) job.answer = answer;
+  drawRobot(mine);
+}
+
+/**
+ * What the robot says of itself, as it gave it: the whole of the state it last
+ * sent, or its answer to one of QUERIES once that is asked. A button to each
+ * stands over it, and the one of what is shown is pressed.
+ */
+function rawPanel(mine, robot) {
+  const job = mine.query;
+  const { answer, waiting } = job;
+  const body = !answer ? robot.state_json : answer.body == null ? null : JSON.stringify(answer.body);
+  const text = body == null ? null : pretty(body);
+  const note = answer && QUERIES.find(([ability]) => ability === answer.ability)?.[2];
+  const shown = waiting ?? answer?.ability ?? null;
+  const head = answer ? [
+    h('span', { class: 'mono' }, answer.ability),
+    pill(answer.code === 200 ? 'good' : 'bad', answer.code == null ? 'No code' : String(answer.code)),
+    h('span', { class: 'faint' }, `${answer.took} ms`),
+    h('span', { class: 'faint' }, when(answer.sent)),
+  ] : text !== null && [h('span', { class: 'faint' }, 'Received'), moment(robot.state_at)];
+  return panel('Raw data', [
+    h('div', { class: 'query-tools' },
+      // Of the database, so it is there for a robot that is not connected too.
+      h('button', {
+        class: 'button',
+        type: 'button',
+        'aria-pressed': String(shown === null),
+        'aria-disabled': waiting && 'true',
+        title: waiting && 'Last state: waiting for the robot to answer',
+        'data-focus': 'query-last',
+        onclick: () => {
+          if (job.waiting) return;
+          // A selection would hold the page as it is, and the press has to show.
+          getSelection().removeAllRanges();
+          job.answer = null;
+          drawRobot(mine);
+        },
+      }, 'Last state'),
+      QUERIES.map(([ability, label]) => {
+        const button = robotButton(job, robot, label, `query-${ability}`, () => askQuery(mine, ability, label));
+        button.setAttribute('aria-pressed', String(shown === ability));
+        return button;
+      })),
+    ...(waiting ? [h('p', { class: 'plan-note' }, none('Asking the robot…'))] : [
+      head && h('div', { class: 'query-head' }, head),
+      text !== null ? code(text) : h('p', { class: 'plan-note' }, none(answer ? 'No body' : 'The robot has not sent a state yet.')),
+      note && h('p', { class: 'query-note' }, note),
+    ]),
+  ], { wide: true, tools: !waiting && text !== null && copyButton(text) });
 }
 
 /** What the robot's last state and its connection say, a panel to each subject. */
@@ -4606,7 +4675,7 @@ const TABS = [
   ['settings', 'Settings', (mine, { robot }) => settingsPanel(mine, robot)],
   ['events', 'Events', (mine, body) => panel('Events', eventLog(mine, body), { wide: true })],
   ['logs', 'Logs', (mine, body) => logsPanel(mine, body)],
-  ['debug', 'Debug', (mine, { robot }) => rawState(robot)],
+  ['debug', 'Debug', (mine, { robot }) => rawPanel(mine, robot)],
 ];
 
 // The keys that move along the tabs, each with where it goes from the tab at `at` of `count`.
@@ -4771,7 +4840,7 @@ function drawRobot(mine) {
   const data = [
     body.robot, body.events, body.more, body.maps, body.more_maps, body.floorplans, body.floorplan_maps, body.tracks,
     body.map_names, body.logs, body.more_logs, mine.logs, mine.tab, mine.naming, mine.mapNaming, mine.mapDeleting, mine.command, mine.accepted, mine.start,
-    mine.schedule, mine.settings, mine.floors, mine.tracks, mine.deleting,
+    mine.schedule, mine.settings, mine.query, mine.floors, mine.tracks, mine.deleting,
     // For the colours of the zones beside the pictures of floor plans.
     scheme(),
   ];
@@ -4957,6 +5026,8 @@ function navigate() {
     // The connection the settings were last asked of; those that are being read or saved, while any is; what
     // the robot gave for each, by name; and what the field of each holds, by name, which is null for one that has none.
     settings: { asked: null, waiting: null, shown: {}, drafts: {} },
+    // What the robot is being asked of itself on the Debug tab, by its ability, and the server's answer to that, or null while the last state is shown.
+    query: { waiting: null, answer: null },
     // Whether the robot has yet to answer what was asked of it about a floor plan.
     floors: { waiting: false },
     // The same for the zones and no-go lines of a floor plan, and what the popover that draws them has, while it is open.

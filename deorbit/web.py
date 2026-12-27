@@ -1,4 +1,4 @@
-"""Web UI: a plain HTTP listener that shows the robots in the database with their events and maps, names a robot and its maps, sends it commands, reads and changes its schedule and its settings, has it keep and drop floor plans and their zones and no-go lines, has it upload its log files, which it takes, and deletes it, one of its maps or its log files."""
+"""Web UI: a plain HTTP listener that shows the robots in the database with their events and maps, names a robot and its maps, sends it commands, reads and changes its schedule and its settings, asks it what it says of itself, has it keep and drop floor plans and their zones and no-go lines, has it upload its log files, which it takes, and deletes it, one of its maps or its log files."""
 
 import asyncio
 import hashlib
@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, BinaryIO
 from urllib.parse import parse_qs
 
 from .auth import RobotId, model
-from .commands import ZONES_MAX, command, floorplan, log_upload, restored, scheduled, scheduling, settings, track
+from .commands import ZONES_MAX, command, floorplan, log_upload, question, restored, scheduled, scheduling, settings, track
 from .session import Session, describe
 from .store import StoreError, now
 
@@ -232,6 +232,7 @@ class Web:
             "/api/command": self._command,
             "/api/schedule": self._schedule,
             "/api/settings": self._settings,
+            "/api/ask": self._ask,
             "/api/floorplan": self._floorplan,
             "/api/track": self._track,
             "/api/name": self._rename,
@@ -465,6 +466,15 @@ class Web:
         try:
             # As an event of a schedule: the value comes as JSON in the query, and is checked whole before anything is sent.
             ability, params = settings(*(asked.get(key, [""])[0] for key in ("action", "value")))
+        except ValueError as exc:
+            return 400, _JSON, _json({"error": str(exc)})
+        return await self._call(_named(asked), ability, params)
+
+    async def _ask(self, query: str) -> tuple[int, str, bytes]:
+        """Ask a robot something of itself, as the query says, and answer as for a command. Nothing of what it says is kept but the event."""
+        asked = parse_qs(query)
+        try:
+            ability, params = question(asked.get("ability", [""])[0])
         except ValueError as exc:
             return 400, _JSON, _json({"error": str(exc)})
         return await self._call(_named(asked), ability, params)
@@ -788,13 +798,14 @@ class Web:
         session = self._sessions.get(robot)
         if session is None:
             return 409, _JSON, _json({"error": "the robot is not connected"})
-        sent = now()
+        sent, started = now(), time.monotonic()
         try:
             answer = await session.call(ability, params, timeout=_COMMAND_TIMEOUT, origin="the web UI")
         except TimeoutError:
             return 504, _JSON, _json({"error": f"the robot did not answer within {_COMMAND_TIMEOUT:g} s"})
         except OSError as exc:  # the session ended first
             return 502, _JSON, _json({"error": f"no answer from the robot: {describe(exc)}"})
+        took = round((time.monotonic() - started) * 1000)  # before anything else is asked of it
         code = answer.get("code")
         saved = noted is None or code not in done or noted()
         more = await then(code) if then is not None and code in (200, 500) else {}
@@ -803,7 +814,7 @@ class Web:
         try:
             # The robot's code is given as it is, whatever it is: what the status says is that the robot answered.
             # When the command was sent is for the page, which waits for a state that arrived after it.
-            told = {"ability": ability, "sent": sent, "code": answer.get("code"), "body": answer.get("body"), **more}
+            told = {"ability": ability, "sent": sent, "took": took, "code": answer.get("code"), "body": answer.get("body"), **more}
             return 200, _JSON, _json(told)
         except ValueError:  # Python reads NaN and Infinity out of a frame, and JSON has neither
             return 502, _JSON, _json({"error": "the robot's answer holds a number that JSON cannot carry"})

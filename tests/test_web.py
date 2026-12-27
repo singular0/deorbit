@@ -19,7 +19,7 @@ from deorbit import __main__ as cli
 from deorbit import uploads, web
 from deorbit.auth import RobotId
 from deorbit.commands import (
-    COMMANDS, CORNERS_MAX, DAYS, LINES_MAX, LOG_TYPES, MODES, NAVIGATION_MODES, SETTINGS, ZONE_NAME_MAX, ZONES_MAX,
+    COMMANDS, CORNERS_MAX, DAYS, LINES_MAX, LOG_TYPES, MODES, NAVIGATION_MODES, QUERIES, SETTINGS, ZONE_NAME_MAX, ZONES_MAX,
 )
 from deorbit.config import Config
 from deorbit.mqtt import Mqtt
@@ -94,7 +94,8 @@ class WebTestCase(ServerTestCase):
     async def answered(self, robot: Robot, target: str, answer: dict, sent: tuple[str, ...] = PAGE) -> tuple[dict, tuple[int, dict]]:
         """Send a command and have the robot answer it: what the robot was sent, and what the page was told.
 
-        When the command was sent, which the page is told with every answer of a robot, is checked here and left out.
+        When the command was sent and how many milliseconds the robot took, which the page is told with every answer of
+        a robot, are checked here and left out.
         """
         sending = asyncio.create_task(self.command(target, sent))
         request = await robot.recv()
@@ -102,6 +103,7 @@ class WebTestCase(ServerTestCase):
         status, told = await sending
         if status == 200:
             self.assertJustNow(told.pop("sent"))
+            self.assertIn(told.pop("took"), range(10_000))
         return request, (status, told)
 
 
@@ -1445,7 +1447,7 @@ class CommandTests(WebTestCase):
         during = await state_at()
         await robot.send({"type": "response", "id": request["id"], "code": 200, "body": {}})
         status, told = await sending
-        self.assertEqual((status, set(told)), (200, {"ability", "sent", "code", "body"}))
+        self.assertEqual((status, set(told)), (200, {"ability", "sent", "took", "code", "body"}))
         # The page holds its buttons back until the robot's state is newer than this, compared as text.
         self.assertTrue(before < told["sent"] < during < await state_at())
 
@@ -1956,6 +1958,58 @@ class SettingsTests(WebTestCase):
         self.assertIn(f"const SETTINGS = {list(SETTINGS)};", script.decode())
 
 
+class QueryTests(WebTestCase):
+    """``POST /api/ask``, which is what the Debug tab of a robot's page asks a robot of itself through."""
+
+    BOARD1 = "/api/ask?vendor=n&serial=board1"
+
+    async def test_each_ability_is_asked_with_nothing_else(self) -> None:
+        await self.start()
+        robot, _ = await self.login()
+        for ability in QUERIES:
+            for answer in ({"code": 200, "body": {"SSID": None}}, {"code": 503, "body": {"message": "no"}}):
+                with self.subTest(ability=ability, answer=answer):
+                    request, told = await self.answered(robot, f"{self.BOARD1}&ability={ability}&silent=true", answer)
+                    self.assertEqual((request["type"], request["body"]), ("request", {"ability": ability}))
+                    self.assertEqual(told, (200, {"ability": ability, **answer}))
+
+    async def test_how_long_the_robot_took(self) -> None:
+        await self.start()
+        robot, _ = await self.login()
+        asking = asyncio.create_task(self.command(self.BOARD1 + "&ability=state.show"))
+        request = await robot.recv()
+        await asyncio.sleep(0.1)
+        await robot.send({"type": "response", "id": request["id"], "code": 200, "body": STATE})
+        _, told = await asking
+        self.assertIn(told["took"], range(90, 5000))
+        # An answer to this is no state the robot sent of itself, and is not kept as one.
+        self.assertIsNone(self.server.store.robot(self.ROBOT))
+
+    async def test_nothing_else_can_be_asked(self) -> None:
+        await self.start()
+        robot, _ = await self.login()
+        refused = {"error": f"ability must be one of {', '.join(QUERIES)}"}
+        for ability in ("", "settings.factory_reset", "utilities.switch_env", "ota_update.start", "state", "STATE.SHOW", "state.show%20"):
+            with self.subTest(ability):
+                self.assertEqual(await self.command(f"{self.BOARD1}&ability={ability}"), (400, refused))
+        self.assertEqual(await self.command(self.BOARD1), (400, refused))
+        status, _ = await self.command(self.BOARD1 + "&ability=state.show", ("Host: localhost:8080", "Origin: http://elsewhere.example"))
+        self.assertEqual(status, 403)
+        # None of those reached the robot: the first thing it is sent is this one.
+        request, _ = await self.answered(robot, self.BOARD1 + "&ability=info.wifi", {"code": 200, "body": {}})
+        self.assertEqual(request["body"], {"ability": "info.wifi"})
+
+    async def test_robot_that_is_not_connected(self) -> None:
+        await self.start()
+        self.assertEqual(await self.command(self.BOARD1 + "&ability=state.show"), (409, {"error": "the robot is not connected"}))
+
+    async def test_page_asks_what_the_server_takes(self) -> None:
+        await self.start()
+        _, _, script = await self.fetch("/app.js")
+        listed = re.search(r"^const QUERIES = \[\n(.*?)^\];", script.decode(), re.M | re.S)[1]
+        self.assertEqual(tuple(re.findall(r"^  \['([\w.]+)', ", listed, re.M)), QUERIES)
+
+
 class FloorplanTests(WebTestCase):
     """``POST /api/floorplan``, which is what has a robot keep a map it uploaded as a floor plan, or drop a floor plan."""
 
@@ -2329,6 +2383,7 @@ class TrackTests(WebTestCase):
         status, told = await sending
         if status == 200:
             self.assertJustNow(told.pop("sent"))
+            self.assertIn(told.pop("took"), range(10_000))
             # Which is said only of a change the robot accepted.
             self.assertEqual(told.pop("modes_kept", None), True if answer.get("code") == 200 else None)
         return request, (status, told)
