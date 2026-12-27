@@ -265,7 +265,7 @@ class Session:
             self._say(logging.WARNING, "no such service: %r", service)
             reply = (404, None)
         else:
-            reply = handler(self._server.store, self.robot, body)
+            reply = handler(self._server, self.robot, body)
         if reply is None or kind != "request":
             return
         if request_id is None:

@@ -1,4 +1,4 @@
-"""What the web UI and Home Assistant can send a robot: its commands and the changes to its schedule, its floor plans, their zones and no-go lines and its settings, each an ability invoked through ``Session.call``."""
+"""What the web UI and Home Assistant can send a robot: its commands, the asking for its log files and the changes to its schedule, its floor plans, their zones and no-go lines and its settings, each an ability invoked through ``Session.call``."""
 
 import base64
 import json
@@ -7,7 +7,7 @@ import re
 import unicodedata
 import zlib
 from collections.abc import Callable, Iterator
-from datetime import datetime
+from datetime import date, datetime
 from fractions import Fraction
 
 # By the name a robot's state gives the command under ``available_commands``:
@@ -37,7 +37,11 @@ DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 MODES = ("eco", "turbo", "auto", "max")
 NAVIGATION_MODES = ("normal", "gentle")
 
+# Whose log files a robot can be asked for (section 6.4). The page's script lists the same.
+LOG_TYPES = ("all", "robot", "system")
+
 _ID = re.compile(r"[0-9]+")
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 # What a robot knows a floor plan by. To the spec a UUID is any string that is
 # not empty, and the ones a robot gave have this shape. A robot deletes a floor
@@ -683,3 +687,21 @@ def settings(action: str, value: str) -> tuple[str, dict]:
     except (ValueError, RecursionError):  # as for an event of a schedule
         raise ValueError("value must be JSON") from None
     return f"settings.{action}", _SETTERS[setting](given)
+
+
+def _day(value: str, where: str) -> str:
+    try:
+        # fromisoformat takes other ways to write a day too.
+        if _DAY.fullmatch(value) and date.fromisoformat(value):
+            return value
+    except ValueError:  # such as February 30
+        pass
+    raise ValueError(f"{where} must be a day as YYYY-MM-DD")
+
+
+def log_upload(first: str, last: str, kind: str) -> tuple[str, dict]:
+    """The ability that has a robot upload its log files from the day ``first`` to the day ``last``, both included, and what is sent with it, or a ``ValueError`` that says what is wrong."""
+    first, last = _day(first, "from"), _day(last, "to")
+    if first > last:
+        raise ValueError("from must not be after to")
+    return "logs.request_upload", {"range": {"from": first, "to": last}, "type": _among(kind, LOG_TYPES, "type")}

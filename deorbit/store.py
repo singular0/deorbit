@@ -1,4 +1,4 @@
-"""SQLite database of what the server remembers about each robot: its state, its events, its maps and their names, its floor plans with their zones and no-go lines, its name, and its robot serial and firmware."""
+"""SQLite database of what the server remembers about each robot: its state, its events, its maps and their names, its floor plans with their zones and no-go lines, its name, its robot serial and firmware, and which log files it uploaded."""
 
 import json
 import logging
@@ -75,7 +75,7 @@ _ROBOTS = "robots LEFT JOIN names USING (vendor, serial) LEFT JOIN identities US
 
 # Every table. Each names the robot a row is of by its vendor and serial, which
 # is how ``delete`` finds all there is of one.
-_TABLES = ("robots", "events", "maps", "names", "map_names", "floorplans", "tracks", "identities")
+_TABLES = ("robots", "events", "maps", "names", "map_names", "floorplans", "tracks", "identities", "logs")
 
 # A map as a list of maps gives it: its columns, with everything in the body
 # but the two binaries, and the name it was given. The binaries are most of a
@@ -203,6 +203,24 @@ CREATE TABLE IF NOT EXISTS identities (
     robot_serial TEXT NOT NULL,  -- the serial its owner knows, which tells the model, not the board serial
     firmware     TEXT,           -- the firmware it had then
     PRIMARY KEY (vendor, serial)
+)
+""",
+    # A log file that a robot listed when it was asked for its logs, and was
+    # given a URL for. The file itself is not in the database but beside it
+    # (uploads.py), since it may be as large as all the rest.
+    """
+CREATE TABLE IF NOT EXISTS logs (
+    vendor      TEXT NOT NULL,
+    serial      TEXT NOT NULL,
+    log_id      TEXT NOT NULL,  -- what the server and the robot know the upload by
+    at          TEXT NOT NULL,  -- when the robot listed it
+    path        TEXT NOT NULL,  -- the file on the robot
+    type        TEXT,           -- robot or system
+    modified    TEXT,           -- the day it last changed, by the robot's clock
+    size        INTEGER,        -- in bytes: as it was listed, then as it arrived
+    received_at TEXT,           -- when all of it had arrived; NULL before that
+    error       TEXT,           -- why it was not sent, as the robot has it, or not asked for
+    PRIMARY KEY (vendor, serial, log_id)
 )
 """,
 )
@@ -390,6 +408,33 @@ class Store:
         sql = f"DELETE FROM tracks WHERE vendor = ? AND serial = ? AND track_uuid IN ({', '.join('?' * len(track_uuids))})"
         return self._write(robot, sql, (robot.vendor, robot.serial, *track_uuids))
 
+    def add_logs(self, robot: RobotId, files: list[dict[str, object]]) -> bool:
+        """Note the log files the robot is to upload, all of them or none, and say whether the file now has them."""
+        sql = (
+            "INSERT INTO logs (vendor, serial, log_id, at, path, type, modified, size, error) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        )
+        at = now()
+        return self._change(robot, [
+            (sql, (robot.vendor, robot.serial, file["log_id"], at, file["path"], file["type"], file["modified"], file["size"], file["error"]))
+            for file in files
+        ])
+
+    def receive_log(self, robot: RobotId, log_id: str, size: int) -> bool:
+        """Note that a log file arrived, whatever was said of it before, and say whether the file now has it so."""
+        sql = "UPDATE logs SET received_at = ?, size = ?, error = NULL WHERE vendor = ? AND serial = ? AND log_id = ?"
+        return self._write(robot, sql, (now(), size, robot.vendor, robot.serial, log_id))
+
+    def fail_log(self, robot: RobotId, log_id: str, error: str) -> bool:
+        """Note why the robot did not upload a log file, unless it arrived all the same, and say whether that was written."""
+        sql = "UPDATE logs SET error = ? WHERE vendor = ? AND serial = ? AND log_id = ? AND received_at IS NULL"
+        return self._write(robot, sql, (error, robot.vendor, robot.serial, log_id))
+
+    def delete_logs(self, robot: RobotId, log_id: str | None = None) -> bool:
+        """Delete what is noted of that log file of the robot's, or of all of them, and say whether it is gone."""
+        where = "vendor = ? AND serial = ?" + ("" if log_id is None else " AND log_id = ?")
+        return self._write(robot, f"DELETE FROM logs WHERE {where}", (robot.vendor, robot.serial, *([] if log_id is None else [log_id])))
+
     def delete(self, robot: RobotId) -> bool:
         """Delete the robot's rows from every table, all of them or none, and say whether they are gone."""
         try:
@@ -466,6 +511,16 @@ class Store:
         """
         sql = "SELECT * FROM tracks WHERE vendor = ? AND serial = ? ORDER BY rank_uuid, type, rowid"
         return self._select(sql, (robot.vendor, robot.serial))
+
+    def logs(self, robot: RobotId, limit: int = -1) -> list[dict[str, object]]:
+        """The last ``limit`` log files the robot listed, or all of them, the latest list first and each in the robot's order."""
+        sql = "SELECT * FROM logs WHERE vendor = ? AND serial = ? ORDER BY at DESC, rowid LIMIT ?"
+        return self._select(sql, (robot.vendor, robot.serial, limit))
+
+    def log(self, robot: RobotId, log_id: str) -> dict[str, object] | None:
+        """What is noted of that log file of the robot's, or ``None`` if it has no such file."""
+        rows = self._select("SELECT * FROM logs WHERE vendor = ? AND serial = ? AND log_id = ?", (robot.vendor, robot.serial, log_id))
+        return rows[0] if rows else None
 
     def last_event(self) -> int:
         """The ``id`` of the event logged last, of any robot, or 0 when there is none."""

@@ -919,6 +919,36 @@ class StoreTests(unittest.TestCase):
             store.save_map_name(robot, store.maps(robot, 1)[0]["id"], "Hall")
             store.save_floorplan(robot, MAP["rank_uuid"], 1)
             store.save_track(robot, MAP["rank_uuid"], "zone", "cleaning", "Kitchen", "eco", [1, 2, 3, 4])
+            store.add_logs(robot, [self.LOG])
+
+    LOG = {"log_id": "log-1", "path": "/var/log/messages", "type": "system", "modified": "2026-10-06", "size": 3, "error": None}
+
+    def log_files(self) -> list[tuple]:
+        with contextlib.closing(sqlite3.connect(self.path)) as db:
+            return db.execute("SELECT * FROM logs ORDER BY vendor, serial, log_id").fetchall()
+
+    def test_log_files(self) -> None:
+        store = self.open()
+        second = {**self.LOG, "log_id": "log-2", "path": "/b"}
+        self.assertTrue(store.add_logs(ROBOT, [self.LOG, second]))
+        self.assertTrue(store.add_logs(OTHER, [self.LOG]))
+        # All of a list or none of it.
+        with self.assertLogs("deorbit", "ERROR"):
+            self.assertFalse(store.add_logs(ROBOT, [{**self.LOG, "log_id": "log-3"}, second]))
+        self.assertEqual([row["log_id"] for row in store.logs(ROBOT)], ["log-1", "log-2"])
+        self.assertEqual([row["log_id"] for row in store.logs(ROBOT, 1)], ["log-1"])
+        self.assertTrue(store.fail_log(ROBOT, "log-1", "timed out"))
+        self.assertEqual(store.log(ROBOT, "log-1")["error"], "timed out")
+        # What arrived did not fail, whichever of the two is said last.
+        self.assertTrue(store.receive_log(ROBOT, "log-1", 5))
+        self.assertTrue(store.fail_log(ROBOT, "log-1", "timed out"))
+        row = store.log(ROBOT, "log-1")
+        self.assertEqual((row["error"], row["size"], row["received_at"] is None), (None, 5, False))
+        self.assertIsNone(store.log(OTHER, "log-1")["received_at"])
+        self.assertTrue(store.delete_logs(ROBOT, "log-1"))
+        self.assertIsNone(store.log(ROBOT, "log-1"))
+        self.assertTrue(store.delete_logs(ROBOT))
+        self.assertEqual((store.logs(ROBOT), len(store.logs(OTHER))), ([], 1))
 
     def identities(self) -> list[tuple]:
         with contextlib.closing(sqlite3.connect(self.path)) as db:
@@ -927,7 +957,7 @@ class StoreTests(unittest.TestCase):
     def held(self) -> tuple:
         """All that the file holds, table by table."""
         return (self.rows(), self.logged(), self.maps(), self.names(), self.called(), self.plans(), self.tracked(),
-                self.identities())
+                self.identities(), self.log_files())
 
     def test_identity_is_read_with_the_robot(self) -> None:
         store = self.open()
@@ -944,7 +974,7 @@ class StoreTests(unittest.TestCase):
     def test_robot_is_deleted_from_every_table(self) -> None:
         store = self.open()
         self.fill(store)
-        rows, logged, maps, names, called, plans, tracked, identities = self.held()
+        rows, logged, maps, names, called, plans, tracked, identities, log_files = self.held()
         self.assertTrue(store.delete(ROBOT))
         # The other robot has all it had, and this one nothing.
         self.assertEqual(self.held(), (
@@ -956,8 +986,9 @@ class StoreTests(unittest.TestCase):
             [("n", "board2", MAP["rank_uuid"], 1)],
             [("n", "board2", "zone", MAP["rank_uuid"], "cleaning", "Kitchen", "eco", "[1,2,3,4]")],
             [("n", "board2", "XXXXN2AB12XXXXXXX", "1.7.0")],
+            [row for row in log_files if row[1] == "board2"],
         ))
-        self.assertEqual([len(found) for found in self.held()], [1, 2, 1, 1, 1, 1, 1, 1])
+        self.assertEqual([len(found) for found in self.held()], [1, 2, 1, 1, 1, 1, 1, 1, 1])
         self.assertIsNone(store.robot(ROBOT))
         self.assertEqual((store.events(ROBOT, 10), store.maps(ROBOT, 10), store.map_names(ROBOT), store.floorplans(ROBOT),
                           store.tracks(ROBOT)), ([], [], [], [], []))
@@ -983,7 +1014,8 @@ class StoreTests(unittest.TestCase):
         store.save_map_name(gone, store.maps(gone, 1)[0]["id"], "label-of-the-deleted")
         store.save_floorplan(gone, "plan-of-the-deleted", 1)
         store.save_track(gone, "plan-of-the-deleted", "track-of-the-deleted", "cleaning", "zone-of-the-deleted", "eco", [])
-        for what in (b"serial", b"state", b"event", b"map", b"name", b"label", b"plan", b"track", b"zone", b"identity"):
+        store.add_logs(gone, [{**self.LOG, "path": "log-of-the-deleted"}])
+        for what in (b"serial", b"state", b"event", b"map", b"name", b"label", b"plan", b"track", b"zone", b"identity", b"log"):
             self.assertIn(what + b"-of-the-deleted", self.path.read_bytes())
         before = self.held()
         self.assertTrue(store.delete(gone))

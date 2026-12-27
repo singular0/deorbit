@@ -1436,6 +1436,11 @@ h2 {
   width: 5.5rem;
 }
 
+/* How large a log file is. */
+.table th.cell-size {
+  width: 6rem;
+}
+
 /* Room for the buttons of a row, in a table whose rows have some: for as many icons as the most a row has. */
 .table th.cell-tools {
   width: max(7rem, calc(var(--tools) * 30px + (var(--tools) - 1) * 6px));
@@ -1505,7 +1510,8 @@ td.cell-name > time {
   white-space: nowrap;
 }
 
-td.cell-amount {
+td.cell-amount,
+td.cell-size {
   font-variant-numeric: tabular-nums;
 }
 
@@ -1898,6 +1904,7 @@ td.cell-clock {
 .slot-form dd > select,
 .slot-fields > select,
 .setting-form dd > select,
+.setting-form dd > input:not(.switch),
 .start-field > select,
 .popover-form > input,
 .popover-field > input,
@@ -2328,6 +2335,16 @@ td.cell-clock {
 
   .table .entry-row > .cell-what:empty {
     display: none;
+  }
+
+  /* A log file is known by its path, which comes first, and how large it is stands beside its buttons on the last line. */
+  .table .entry-row > .cell-file {
+    order: -1;
+    flex-basis: 100%;
+  }
+
+  .table .entry-row > .cell-size {
+    flex: 1 0 calc(100% - 100px);
   }
 
   /* The name of a column, before what a row has in it, where that alone would not say what it is. */

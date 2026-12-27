@@ -23,6 +23,8 @@ const EVENTS_STEP = 25; // how many events a robot's page shows at first, and ho
 const EVENTS_MAX = 1000; // the most the server gives at once
 const MAPS_STEP = 10; // the same two numbers for its maps
 const MAPS_MAX = 100;
+const LOGS_STEP = 25; // and for its log files
+const LOGS_MAX = 1000;
 const FIT_MOST = 8; // the most pixels of the page a cell of a small map is enlarged to, to be shown whole
 const CELL_MOST = 32; // the most a cell of a map is enlarged to by zooming in
 const ZOOM_STEP = 2; // how much a press of Zoom in enlarges a map, and one of Zoom out shrinks it
@@ -1133,8 +1135,8 @@ function entry(columns, open, tooled, { id, focus, cells, tools, detail, dim, pi
     'aria-controls': below.id,
     'data-focus': focus,
     onclick: (event) => {
-      // A press on a button of the row is that button's, and one that ends the selecting of text opens nothing.
-      if (!event.target.closest('button') && getSelection().isCollapsed) toggle();
+      // A press on a button or a link of the row is that one's, and one that ends the selecting of text opens nothing.
+      if (!event.target.closest('button, a') && getSelection().isCollapsed) toggle();
     },
     onkeydown: (event) => {
       // Enter and the space bar while the keyboard is on the row itself, not on a button of it.
@@ -1171,7 +1173,7 @@ function table(label, columns, open, rows, fit = false) {
 
 // How many of a list a robot's page asks for at first and then more each time
 // it is asked, and the most the server gives at once.
-const LISTS = { events: [EVENTS_STEP, EVENTS_MAX], maps: [MAPS_STEP, MAPS_MAX] };
+const LISTS = { events: [EVENTS_STEP, EVENTS_MAX], maps: [MAPS_STEP, MAPS_MAX], logs: [LOGS_STEP, LOGS_MAX] };
 
 /** A way to the older rows of a list, while the server says there are more than it gave. */
 function older(mine, list, more) {
@@ -1186,7 +1188,7 @@ function older(mine, list, more) {
         refresh(mine);
       },
     }, 'Show older')
-    : h('p', { class: 'hint' }, `These are the latest ${most}. Older ${list} are in the database.`));
+    : h('p', { class: 'hint' }, `These are the latest ${most}. Older ${list} are ${list === 'logs' ? 'on the server' : 'in the database'}.`));
 }
 
 // ---- The events of one robot ----
@@ -3822,6 +3824,203 @@ function settingsPanel(mine, robot) {
   return panel('Settings', form, { wide: true, tools });
 }
 
+// ---- The log files of one robot ----
+//
+// The robot keeps logs, and uploads those of the days it is asked for to the
+// server: it answers that it will, lists the files it has, and sends them one
+// after the other. The server lists them from then on, each with how it is
+// doing, so what is shown here comes with the robot, as its events do.
+
+// Whose log files to ask for, as the server takes them, each with its label.
+const LOG_TYPES = [['all', 'All'], ['robot', 'Robot'], ['system', 'System']];
+
+// How a log file is doing, by the state the server gives it: a tone, an icon and a text.
+const LOG_STATES = new Map([
+  ['received', ['good', 'check', 'Received']],
+  ['waiting', ['accent', 'hourglass', 'Waiting']],
+  ['failed', ['bad', 'alert', 'Failed']],
+  ['missing', ['quiet', 'minus', 'Not sent']],
+]);
+
+const LOG_COLUMNS = [['Time', 'time'], ['Status', 'kind'], ['File', 'file'], ['Size', 'size', true]];
+
+/** The day `back` days before today, by the browser's clock, as a field of a date holds it. */
+function dayBefore(back) {
+  const date = new Date();
+  date.setDate(date.getDate() - back);
+  const two = (number) => String(number).padStart(2, '0');
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+}
+
+/** A day a robot gives as "2000-01-31", as "31.01.2000", which is how the page writes one, or else as it is. */
+function dayText(day) {
+  const match = /^(\d{4})-(\d\d)-(\d\d)$/.exec(day ?? '');
+  return match ? `${match[3]}.${match[2]}.${match[1]}` : plain(day);
+}
+
+/** A number of bytes, as a file manager would have it. */
+function bytes(size) {
+  if (typeof size !== 'number') return none();
+  if (size < 1000) return `${size} B`;
+  return size < 1e6 ? `${(size / 1000).toFixed(1)} kB` : `${(size / 1e6).toFixed(1)} MB`;
+}
+
+/** Ask the robot, through the server, to upload its log files of the days in the form, and say in a toast how that went. */
+async function askLogs(mine) {
+  const job = mine.logs;
+  if (job.waiting) return;
+  // Both are as the server takes them, which sort as text.
+  if (job.from > job.to) {
+    report(mine, 'logs', { tone: 'bad', text: 'Get logs: the From day is after the To day' });
+    return;
+  }
+  job.waiting = 'ask';
+  drawRobot(mine);
+  const address = `api/logs?${new URLSearchParams({ ...mine.robot, from: job.from, to: job.to, type: job.type })}`;
+  const [status, answer] = await ask(address, new AbortController(), COMMAND_TIMEOUT_MS, 'POST');
+  job.waiting = null;
+  const said = outcome('Get logs', status, answer);
+  if (said.tone === 'good') said.text = 'Get logs: the robot accepted it, and its files are listed here as they come';
+  // What the spec has a robot answer with these two (section 6.4).
+  else if (status === 200 && answer.code === 403) said.text = 'Get logs: the robot has no log files of those days';
+  else if (status === 200 && answer.code === 400) said.text = 'Get logs: the robot is still uploading the logs it was asked for before';
+  report(mine, 'logs', said);
+  if (mine !== view) return;
+  drawRobot(mine);
+  refresh(mine);
+}
+
+/** Ask the server to delete the log file `row`, or with `null` all of the robot's, and say in a toast how that went. */
+async function dropLogs(mine, row) {
+  const job = mine.logs;
+  if (job.waiting) return;
+  job.waiting = 'delete';
+  drawRobot(mine);
+  const which = row === null ? { all: 1 } : { log_id: row.log_id };
+  const address = `api/log_delete?${new URLSearchParams({ ...mine.robot, ...which })}`;
+  const [status, answer] = await ask(address, new AbortController(), FETCH_TIMEOUT_MS, 'POST');
+  job.waiting = null;
+  const label = row === null ? 'Delete all logs' : 'Delete log file';
+  report(mine, 'logs', status !== 200 ? { tone: 'bad', text: `${label}: ${answer?.error ?? 'no answer from the server'}` }
+    : { tone: 'good', text: row === null ? `${label}: they are gone from this server` : `${label}: ${row.path} is gone from this server` });
+  if (mine !== view) return;
+  let next = null;
+  if (status === 200) {
+    // As with a map: the keyboard goes from the Delete that goes with its row to the row after it, or else to the one
+    // before, and where no row is left to the button that gets more.
+    const at = row === null ? -1 : mine.body.logs.findIndex((listed) => listed.log_id === row.log_id);
+    const near = at < 0 ? null : mine.body.logs[at + 1] ?? mine.body.logs[at - 1];
+    const held = document.activeElement?.dataset?.focus === (row === null ? 'logs-drop' : `log-drop-${row.log_id}`);
+    next = held ? (near ? `log-${near.log_id}` : 'logs-ask') : null;
+    // They go from the page now, and an answer that was asked for before, which still has them, is dropped.
+    mine.body.logs = row === null ? [] : mine.body.logs.filter((listed) => listed.log_id !== row.log_id);
+    if (row === null) mine.body.more_logs = false;
+  }
+  drawRobot(mine);
+  if (next !== null) app.querySelector(`[data-focus="${next}"]`)?.focus();
+  refresh(mine);
+}
+
+/** A button that asks, in a popover, whether to delete the log file `row`, or with `null` all of the robot's. The robot need not be connected. */
+function dropLogsButton(mine, row) {
+  const focus = row === null ? 'logs-drop' : `log-drop-${row.log_id}`;
+  const label = row === null ? 'Delete all' : 'Delete';
+  const held = mine.logs.waiting !== null;
+  return h('button', {
+    class: row === null ? 'button' : 'button tool',
+    type: 'button',
+    // Held back, not disabled: a disabled button could not keep the keyboard's focus.
+    'aria-disabled': held && 'true',
+    'aria-label': row !== null && label,
+    title: held ? `${label}: waiting for an answer` : row !== null && label,
+    'data-focus': focus,
+    onclick: () => {
+      if (mine.logs.waiting) return;
+      // A selection would hold the page as it is, and the press has to show.
+      getSelection().removeAllRanges();
+      popover(mine, focus, {
+        title: row === null ? 'Delete all logs' : 'Delete log file',
+        text: `Delete ${row === null ? 'all of this robot\u2019s log files' : row.path} from this server? The robot keeps its own.`,
+        answers: [['Delete it', () => dropLogs(mine, row)]],
+      });
+    },
+  }, icon('trash'), row === null && label);
+}
+
+/** A log file as a row of the table. Opened, it has what the robot said of it. */
+function logRow(mine, row) {
+  const [tone, glyph, text] = LOG_STATES.get(row.state) ?? ['quiet', 'file', String(row.state)];
+  const download = row.state === 'received' && h('a', {
+    class: 'button tool',
+    href: `api/log?${new URLSearchParams({ ...mine.robot, log_id: row.log_id })}`,
+    download: '',
+    'aria-label': 'Download',
+    title: 'Download',
+    'data-focus': `log-get-${row.log_id}`,
+  }, icon('download'));
+  return {
+    id: row.log_id,
+    focus: `log-${row.log_id}`,
+    cells: [dated(row.at), pill(tone, text, glyph), row.path, bytes(row.size)],
+    tools: [download, dropLogsButton(mine, row)],
+    detail: () => [rows([
+      ['Type', new Map(LOG_TYPES).get(row.type) ?? plain(row.type)],
+      ['Last changed', dayText(row.modified)],
+      ['Received', row.received_at ? dated(row.received_at) : none()],
+      ...(row.error ? [['Error', row.error]] : []),
+    ])],
+  };
+}
+
+/** The robot's log files: the form that asks it for those of some days, and the ones it was asked for, the latest first. */
+function logsPanel(mine, { robot, logs, more_logs: more }) {
+  const job = mine.logs;
+  const day = (label, name) => [label, h('input', {
+    type: 'date',
+    required: '',
+    value: job[name],
+    'aria-label': label,
+    'data-focus': `logs-${name}`,
+    onchange: ({ target }) => { job[name] = target.value; },
+  })];
+  const reason = robot.session ? null : 'the robot is not connected';
+  const button = h('button', {
+    class: 'command',
+    type: 'submit',
+    disabled: reason !== null,
+    'aria-disabled': reason === null && job.waiting !== null && 'true',
+    title: reason ? `Get logs: ${reason}` : job.waiting !== null && 'Get logs: waiting for an answer',
+    'data-focus': 'logs-ask',
+  }, icon('download'), 'Get logs');
+  const form = h('form', {
+    class: 'setting-form',
+    onsubmit: (submit) => {
+      submit.preventDefault();
+      // As in the settings: a field that kept the focus, or a selection, would hold the page as it is.
+      button.focus();
+      getSelection().removeAllRanges();
+      if (!job.waiting) askLogs(mine);
+    },
+  },
+  rows([
+    day('From', 'from'),
+    day('To', 'to'),
+    ['Type', h('select', {
+      'aria-label': 'Type',
+      'data-focus': 'logs-type',
+      onchange: ({ target }) => { job.type = target.value; },
+    }, LOG_TYPES.map(([value, label]) => h('option', { value, selected: value === job.type }, label)))],
+  ]),
+  h('div', { class: 'slot-tools' }, button));
+  return [
+    panel('Get logs from the robot', form, { wide: true }),
+    panel('Log files', [
+      logs.length > 0 ? table('Log files', LOG_COLUMNS, mine.openLogs, logs.map((row) => logRow(mine, row))) : none('Nothing yet.'),
+      older(mine, 'logs', more),
+    ], { wide: true, tools: logs.length > 0 && h('div', { class: 'panel-tools' }, dropLogsButton(mine, null)) }),
+  ];
+}
+
 // ---- One robot ----
 
 // The commands a robot takes, by the name the server knows each under: the
@@ -4184,7 +4383,7 @@ function deleteButton(mine) {
       if (mine.deleting.waiting) return;
       popover(mine, 'delete', {
         title: 'Delete robot',
-        text: 'Delete this robot? Its state, its events, its maps, its name and those of its maps are deleted from the database, '
+        text: 'Delete this robot? Its state, its events, its maps, its log files, its name and those of its maps are deleted from the server, '
           + 'and so is its key, if the server keeps one for it. If it is connected, its connection is ended. '
           + 'None of this can be undone. A robot that can still log in is listed again, as a new one, once it connects.',
         answers: [['Delete it', () => forget(mine)]],
@@ -4406,6 +4605,7 @@ const TABS = [
   ['maps', 'Maps', (mine, body) => mapPanels(mine, body)],
   ['settings', 'Settings', (mine, { robot }) => settingsPanel(mine, robot)],
   ['events', 'Events', (mine, body) => panel('Events', eventLog(mine, body), { wide: true })],
+  ['logs', 'Logs', (mine, body) => logsPanel(mine, body)],
   ['debug', 'Debug', (mine, { robot }) => rawState(robot)],
 ];
 
@@ -4570,7 +4770,7 @@ function drawRobot(mine) {
   if (mine !== view || !body) return;
   const data = [
     body.robot, body.events, body.more, body.maps, body.more_maps, body.floorplans, body.floorplan_maps, body.tracks,
-    body.map_names, mine.tab, mine.naming, mine.mapNaming, mine.mapDeleting, mine.command, mine.accepted, mine.start,
+    body.map_names, body.logs, body.more_logs, mine.logs, mine.tab, mine.naming, mine.mapNaming, mine.mapDeleting, mine.command, mine.accepted, mine.start,
     mine.schedule, mine.settings, mine.floors, mine.tracks, mine.deleting,
     // For the colours of the zones beside the pictures of floor plans.
     scheme(),
@@ -4729,10 +4929,11 @@ function navigate() {
   const mine = {
     robot: robotInAddress(),
     tab: TABS[0][0],
-    asked: { events: EVENTS_STEP, maps: MAPS_STEP },
+    asked: { events: EVENTS_STEP, maps: MAPS_STEP, logs: LOGS_STEP },
     open: new Set(),
     openMaps: new Set(),
     openSlots: new Set(),
+    openLogs: new Set(),
     drawings: new Map(),
     // Whether the server has yet to answer the renaming of the robot, whose name is entered in a popover.
     naming: { waiting: false },
@@ -4760,6 +4961,8 @@ function navigate() {
     floors: { waiting: false },
     // The same for the zones and no-go lines of a floor plan, and what the popover that draws them has, while it is open.
     tracks: { waiting: false, edit: null },
+    // The days and the type of the log files to ask the robot for, and what is waited for: 'ask' or 'delete', or null.
+    logs: { from: dayBefore(1), to: dayBefore(0), type: LOG_TYPES[0][0], waiting: null },
     // Whether the server has yet to answer the deleting of the robot.
     deleting: { waiting: false },
     // On the page that binds a robot, what it holds of the run under way, or else of a new one (see `freshBind`).

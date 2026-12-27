@@ -71,9 +71,9 @@ class Config:
     web_host: str = "0.0.0.0"
     web_port: int = 8080
     # Host or IP that robots on the network reach this server at. The web UI's
-    # "Bind a robot" writes it into a robot's hosts file for orbital.deorbit. Empty:
-    # `main` looks for one at startup (`local_address`), and where it finds none
-    # "Bind a robot" has nothing to write.
+    # "Bind a robot" writes it into a robot's hosts file for orbital.deorbit, and the
+    # URLs a robot uploads its log files to start with it. Empty: `main` looks for one
+    # at startup (`local_address`), and where it finds none neither can be done.
     public_address: str = ""
     # Home Assistant, through the MQTT broker it uses: empty for none. The robots
     # are announced to it by MQTT discovery, and it sends commands back.

@@ -57,6 +57,7 @@ reports is stored in a database on your machine.
 | Notifications | 🟡 | Shown in the history only; nothing goes to a phone or by e-mail. |
 | Name robots and maps | ✅ | Names are kept on the server only. |
 | Delete a robot and all its data | ✅ | |
+| Download the robot's own log files | ✅ | |
 | Robot settings | 🟡 | No sounds or factory reset. |
 | Find the robot by sound | ✅ | |
 | Firmware updates | ❌ | Firmware updates will not be supported. |
@@ -94,7 +95,7 @@ with a message that names it. Relative paths start at the folder that holds
 | `key` | `certs/server.key` | The server's TLS private key (PEM). |
 | `generate_certs` | `true` | Create a certificate authority and the server's certificate when `cert` and `key` are both missing. |
 | `keys` | empty | Folder of robots' public keys. Empty lets any robot in: see [Robot keys](#robot-keys). |
-| `database` | `data/deorbit.db` | The SQLite file holding everything the server keeps. Created if missing. |
+| `database` | `data/deorbit.db` | The SQLite file holding everything the server keeps, except robots' log files, which go in a folder beside it (`data/deorbit.logs`). Created if missing. |
 | `keep_events_days` | `365` | Days the history of each robot is kept. Older entries are deleted when the server starts and once a day. `0` keeps everything. Maps are not affected. |
 | `heartbeat_interval` | `30` | Seconds between heartbeats to a robot. A robot hangs up after 70 seconds of silence. |
 | `idle_timeout` | `150` | Seconds before a silent robot is dropped. |
@@ -130,8 +131,9 @@ it on a network you trust, and don't open either port to the internet; neither
 needs to be reachable from outside your home.
 
 `web_host: 127.0.0.1` limits the page to the server machine, and `web: false`
-turns it off. A reverse proxy must pass on the `Host` header, or the page's
-buttons are refused.
+turns it off. Either way robots can't send you their log files, which they
+upload to the page's port. A reverse proxy must pass on the `Host` header, or
+the page's buttons are refused.
 
 ### Robot keys
 

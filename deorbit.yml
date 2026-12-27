@@ -21,7 +21,8 @@ keys:
 
 # SQLite file holding each robot's last state, the time of its last heartbeat,
 # the log of its events, the maps it uploaded and the name it was given. The
-# file and its directory are created when missing.
+# file and its directory are created when missing. Log files that robots upload
+# are kept beside it, in deorbit.logs/ for deorbit.db.
 database: data/deorbit.db
 
 # Days that events are kept: older ones are deleted when the server starts and
@@ -31,16 +32,18 @@ keep_events_days: 365
 # Web page listing the robots in `database`, each with its events and maps, at
 # http://<this machine>:8080. It has no login: anyone who can reach the address
 # sees every robot and can send it commands. Set `web_host` to 127.0.0.1 to keep
-# it to this machine, or `web` to false.
+# it to this machine, or `web` to false. Robots upload their log files to this
+# address too, so either setting stops that.
 web: true
 web_host: 0.0.0.0         # IPv4 address the web UI listens on
 web_port: 8080
 
 # Host or IP that robots on your network reach this server at. The web UI's
 # "Bind a robot" shows it and writes it into a robot's hosts file for
-# orbital.deorbit. Left empty, the server looks for this machine's address when
-# it starts and prints what it found; set it where that is not the one robots
-# reach, as on a machine with several networks or with Docker Desktop.
+# orbital.deorbit, and robots are told to upload their log files to it. Left
+# empty, the server looks for this machine's address when it starts and prints
+# what it found; set it where that is not the one robots reach, as on a machine
+# with several networks or with Docker Desktop.
 public_address:
 
 # Home Assistant, through the MQTT broker it uses. Each robot is announced to it

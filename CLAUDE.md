@@ -66,7 +66,7 @@ docker compose run --rm deorbit python -m deorbit.certs [HOST ...]
 
 ## Current scope
 
-The server handles the whole wire protocol and logs what robots do. SQLite keeps each robot's last `peer.state` and heartbeat time, every `maps.create` body, the floor plans it accepted from this server with their zones and no-go lines, names given to robots and maps, each robot's own serial and firmware, and an event log. Other robot services get the minimal reply that keeps a robot happy (`firmware.check` → 404 "no update", `logs.list_files` → no URLs); a stored map is still answered `floorplan: false`. There is no authentication.
+The server handles the whole wire protocol and logs what robots do. SQLite keeps each robot's last `peer.state` and heartbeat time, every `maps.create` body, the floor plans it accepted from this server with their zones and no-go lines, names given to robots and maps, each robot's own serial and firmware, which log files robots uploaded (the files are beside it), and an event log. Other robot services get the minimal reply that keeps a robot happy (`firmware.check` → 404 "no update"); a stored map is still answered `floorplan: false`. There is no authentication.
 
 The web UI lists robots and shows each one's state, events and maps as pictures. It can:
 
@@ -75,6 +75,7 @@ The web UI lists robots and shows each one's state, events and maps as pictures.
 - read and change language, force floor plan and automatic updates;
 - name robots and maps (only this server knows names), delete a map from this server, delete a robot;
 - promote an uploaded map to a floor plan, replace or demote one, and draw zones and no-go lines on it;
+- ask a robot for its log files of some days, and download or delete the ones that came;
 - bind a robot to this server over WebUSB.
 
 Home Assistant gets the robots over MQTT discovery: a vacuum (start, pause, stop, return home, locate, fan speed as mode), sensors, alerts and notifications as events, zones as rooms. The UI shows whether the server is connected to the broker.
@@ -87,6 +88,7 @@ What has met a real robot (firmware 1.7.0); everything else only the tests' scri
 - Settings: answered `settings.robot_language`, `settings.cleaning_options` and `settings.ota_updates`; failed `settings.sounds` and `settings.set_sounds`, neither sent any more, with a 503; accepted `settings.set_ota_updates`. The other two setters have not been sent.
 - `info.robot`, sent after every login, has not met a real robot, so neither has the model read from its serial.
 - No real robot has been deleted while connected.
+- `logs.request_upload` has not been sent, so whether a robot uploads to a plain `http://` URL is not known.
 - No Home Assistant has met the MQTT side: only the tests' broker, and a Mosquitto a copy of the database was published to.
 
 ## Architecture
@@ -98,7 +100,8 @@ What has met a real robot (firmware 1.7.0); everything else only the tests' scri
 | `auth.py` | robot registry, signature, clock-skew and replay checks; the model a robot serial tells |
 | `session.py` | one connection: login, `info.robot`, heartbeats, routing, `Session.call()` for robot abilities |
 | `services.py` | replies to robot-originated services |
-| `store.py` | SQLite: states, heartbeats, events, maps, floor plans, tracks, names, identities |
+| `store.py` | SQLite: states, heartbeats, events, maps, floor plans, tracks, names, identities, log files |
+| `uploads.py` | log files: which are expected, their URLs, receiving, keeping and deleting them |
 | `server.py` | TLS listener, one live session per robot, deleting a robot |
 | `commands.py` | builds and checks what the web UI and Home Assistant send: commands, schedule events, settings, floor plans, zones and no-go lines |
 | `mqtt.py` | Home Assistant over an MQTT broker |
@@ -116,7 +119,7 @@ The robot protocol is not HTTP: a persistent TLS connection carrying frames of a
 
 **Two message directions.**
 
-- Robot → server: `_on_service` looks `to.service` up in `SERVICES`; a handler gets `(store, robot, body)` and returns `(code, body)` or `None`. A reply goes only for envelope type `request`. Handled inline in arrival order, so no pending map: a robot reusing one request ID just works, and tests rely on the order to assert that a service got *no* reply.
+- Robot → server: `_on_service` looks `to.service` up in `SERVICES`; a handler gets `(server, robot, body)` and returns `(code, body)` or `None`. A reply goes only for envelope type `request`. Handled inline in arrival order, so no pending map: a robot reusing one request ID just works, and tests rely on the order to assert that a service got *no* reply.
 - Server → robot: `Session.call(ability, params, origin=...)` sends a request and awaits a future in `_pending` by ID; responses may come in any order; pending calls fail with `ConnectionError` when the session closes.
 
 **Identity and auth.** A robot is `RobotId(vendor, board serial)`, both lowercased, as it signs them. `Authenticator(keys=None)` accepts every well-formed login unverified; with a key registry it checks the RSA signature, clock skew and replay. Keys are loaded once into a dict, so no path is ever built from a serial off the wire; `delete_key` lists the directory as `load_keys` does for the same reason. `Authenticator.forget` refuses a deleted robot without a restart.
@@ -149,10 +152,21 @@ The robot protocol is not HTTP: a persistent TLS connection carrying frames of a
 - A failed write is logged and swallowed so storage never ends a session; `_write`, `_change` and `delete` return whether they wrote. `maps.create` answers 201 only for a map in the file, 500 otherwise, 400 for a body that is not an object (the spec says only that a non-201 is a failed upload the robot never resends). A failed read raises `StoreError`; failing to open the file is a startup error.
 - `watch` registers a callback run inside every write of a robot (success or not); that is how `Mqtt` hears of changes. `last_event` and `alerts` are for `Mqtt` too.
 
+### Log files (`uploads.py`, `commands.log_upload`, `Web._request_logs`, `Web._receive`)
+
+- The user chose that the server receives them itself and not an S3 server (2026-12-27). Spec 7.4: `logs.request_upload`, then the robot's `logs.list_files`, answered with a URL per file, a `PUT` to each, and `logs.update_status` after each.
+- `LogUploads` is `Server.uploads`. What is expected and the open URLs are in memory only: a restart ends the uploads under way, whose files then show as Not sent.
+- `expect` is called before the robot is asked, as its list may be handled before the call returns; it is undone when the robot refuses, which leaves an earlier one be (a 400 means an earlier upload is still running). A robot that did not answer in time may still list, for `_LIST_TIMEOUT`. A list nobody asked for gets no URLs, and one request answers one list.
+- A URL is `http://<public_address>:<web_port>/logs/<token>`, plain HTTP because the web listener speaks nothing else: the spec says HTTP `PUT` and shows an `https://` example. If a robot refuses, its `errors` in `logs.update_status` say why; they are kept and shown. The token is the only thing that lets a file in (no `Origin` check). It is good until its file has arrived whole, so a broken `PUT` can be tried again, and for `_URL_LIFETIME` after the robot last sent or gave up any file of its own, as a long list takes long. At `debug` the console shows URLs with their tokens.
+- `_unreachable` refuses to ask (409) without a `public_address`, or with a loopback `web_host` and another `public_address`.
+- The answer to a `PUT` is exactly 200, only once the file and its row are written. A file goes to `<log_id>.part`, then `<log_id>.log`, in the directory named after the database with `.logs`; no name comes from the wire. Leftover `.part` files are deleted at startup. At most `SIZE_MAX` (256 MB) a file, a larger one being listed as failed, and `_FILES_MAX` a list (mine). `Content-Length` is required, chunked refused. A refusal (`_Early`) is followed by reading and dropping the rest of the request, or the connection would be reset and the robot not see the status.
+- A file that arrived is received whatever the robot says later: the spec has a lost answer followed by a failure report.
+- Files are never deleted by age, only by hand or with the robot: `Server.delete` removes them before the rows, so a failure leaves the robot listed.
+
 ### Web server (`web.py`)
 
-- A second, plain-HTTP listener in the same loop, started by `_serve` beside the `Server` when `web` is on; `Server` knows nothing of it. It uses the `Store` (writing only names, floor plans and tracks, and deleting maps), `Server.sessions`, `Server.delete`, and the `Mqtt` if any.
-- HTTP by hand, no framework: `GET`, `HEAD`, and `POST` for `_posts`; one request per connection; no request body is read, so every parameter is in the query string (bounded by `_MAX_HEAD`), robots named by query since a vendor or serial may hold `/` or be `..`. `_TIMEOUT` bounds receiving and sending; a call waits `_COMMAND_TIMEOUT`.
+- A second, plain-HTTP listener in the same loop, started by `_serve` beside the `Server` when `web` is on; `Server` knows nothing of it. It uses the `Store` (writing only names, floor plans and tracks, and deleting maps), `Server.sessions`, `Server.uploads`, `Server.delete`, and the `Mqtt` if any.
+- HTTP by hand, no framework: `GET`, `HEAD`, and `POST` for `_posts`; one request per connection; no request body is read but that of a log file a robot `PUT`s, so every parameter is in the query string (bounded by `_MAX_HEAD`), robots named by query since a vendor or serial may hold `/` or be `..`. `_TIMEOUT` bounds receiving and sending; a call waits `_COMMAND_TIMEOUT`.
 - `static/` is read once at startup into a table by path, so no file name is built from a request; `pyproject.toml` packages it. `_version` hashes every file of `_PAGES` (`mtp-fs.js` included, read only as bytes to serve); it replaces `{version}` in `index.html` and is returned with `/api/robots` and `/api/robot`, so an open page knows it is out of date.
 - The JSON API gives what the store reads (booleans as 1/0, JSON as text); the page interprets it. `/api/robot` fetches one more event and map than asked to know `more`/`more_maps`, and adds `floorplan_maps` when there are more maps, since a floor plan's map may be old. `/api/map` 404s an `id` beyond 64 bits before the store (`OverflowError`). A robot has a page only once it has a `robots` row.
 - `_call` serves every endpoint that calls a robot: invoke on the live session with origin `the web UI`, answer 200 with the robot's `code` and `body` or an error status. Its `noted` runs once the robot answers 200; that is how floor plans and tracks are recorded. An answer after `_COMMAND_TIMEOUT` is dropped and nothing noted.
@@ -204,8 +218,8 @@ The robot protocol is not HTTP: a persistent TLS connection carrying frames of a
 
 ### Deleting a robot (`Server.delete`, `Web._delete`)
 
-- The user asked to delete a robot with all its data "from db and filesystem": its rows and its key file under `keys` (my reading; it keeps a deleted robot out when logins are verified). 404 for a robot without a `robots` row.
-- Order, chosen for what a failure leaves: the key file and in-memory key first (an `OSError`, e.g. on a read-only mount, is a 503 with nothing touched, and the robot can no longer log in); then close every session of the robot and await their tasks, found in `_running` (from handshake to end of `run`, since a replaced session has already left `sessions` but still writes its `disconnect`); last, `Store.delete`. If that fails, the 503 leaves the robot listed and asking again finishes. Without `keys` a deleted robot logs in again as new.
+- The user asked to delete a robot with all its data "from db and filesystem": its rows, its log files and its key file under `keys` (my reading; it keeps a deleted robot out when logins are verified). 404 for a robot without a `robots` row.
+- Order, chosen for what a failure leaves: the key file and in-memory key first (an `OSError`, e.g. on a read-only mount, is a 503 with nothing touched, and the robot can no longer log in); then close every session of the robot and await their tasks, found in `_running` (from handshake to end of `run`, since a replaced session has already left `sessions` but still writes its `disconnect`); last, its log files and then `Store.delete`. If either fails, the 503 leaves the robot listed and asking again finishes. Without `keys` a deleted robot logs in again as new.
 
 ### Binding a robot (`/api/setup`, `static/` helpers)
 
@@ -240,9 +254,9 @@ The robot protocol is not HTTP: a persistent TLS connection carrying frames of a
 - Everything a robot sent reaches the DOM as text nodes. The CSP forbids inline script, inline style and `data:` images: no `style` attributes in `index.html`; set `element.style`.
 - `draw` does nothing while text is selected (`selecting`), an `input`/`select` has focus (`entering`) or a map is dragged (`dragging`), since a new page would take the canvas out. So a handler whose result must show clears the selection and moves focus to a button before drawing. The bind page is the exception (`drawBind`).
 - A held-back button uses `aria-disabled` (keeps focus) with the reason in `title`, never `disabled`. `robotButton` is the shared button for a call to a connected robot.
-- Must match the server, each checked by a test: `COMMANDS`, `COMMAND_TIMEOUT_MS` (longer than `_COMMAND_TIMEOUT`), `TRACK_TIMEOUT_MS` (longer than that and twice `_SCHEDULE_TIMEOUT`), `EVENTS_MAX`, `MAPS_MAX`, `NAME_MAX`, `DAYS`, `MODES`, `NAVIGATION_MODES`, `SETTINGS` (in order), `ZONES_MAX`.
+- Must match the server, each checked by a test: `COMMANDS`, `COMMAND_TIMEOUT_MS` (longer than `_COMMAND_TIMEOUT`), `TRACK_TIMEOUT_MS` (longer than that and twice `_SCHEDULE_TIMEOUT`), `EVENTS_MAX`, `MAPS_MAX`, `LOGS_MAX`, `LOG_TYPES`, `NAME_MAX`, `DAYS`, `MODES`, `NAVIGATION_MODES`, `SETTINGS` (in order), `ZONES_MAX`.
 - Shared styles are custom properties on `:root` in `app.css` (`--radius*`, `--control`, `--control-sm`, `--text-*`); rules use them, not numbers of their own. Buttons share one base and differ by colour: `.command` primary, `.button` secondary, `.button.tool` an icon, `.button.danger`. A panel's `h2` is sentence case; uppercase labels are for `h3` and table columns.
-- The page asks for 25 events and 10 maps, that many more each time older ones are shown.
+- The page asks for 25 events, 10 maps and 25 log files, that many more each time older ones are shown.
 - No automated tests for the page: it is checked in a browser against a database of robots in several states. `map.js` touches no document and runs under Node, which is how it was checked against real maps.
 
 ### Look and behaviour the user decided
@@ -251,7 +265,7 @@ The robot protocol is not HTTP: a persistent TLS connection carrying frames of a
 - Colour scheme: Light, Dark, Auto (default) at the top right, kept in `localStorage` as `deorbit-theme`. `theme.js`, the one classic head script, sets `data-scheme` before first paint; the stylesheet is dark on `:root`, light on `[data-scheme="light"]`. Map canvases repaint in the other `PALETTES` on change.
 - The bar: the name (link to the list), All robots after it with no arrow on every page but the list, the server's live indicator, the Home Assistant indicator (only with MQTT set; green without the beat when connected, red after a failed try), the scheme switch last.
 - The list: a card per robot with the name alone, an arrow to its page, and its pills; Bind a robot in the heading, disabled without WebUSB.
-- A robot's page: a top block of the name (with Info, Rename, Delete as icons alone at its right), the pills and the commands, then six tabs: Activity (Last run alone), Schedule, Maps, Settings, Events, Debug (the last state, whole, no explanation). The tab is not in the address. No explanations over tables.
+- A robot's page: a top block of the name (with Info, Rename, Delete as icons alone at its right), the pills and the commands, then the tabs: Activity (Last run alone), Schedule, Maps, Settings, Events, Logs (added with the log files, its place mine), Debug (the last state, whole, no explanation). The tab is not in the address. No explanations over tables.
 - A robot is called by its name, else its serial; the address stays vendor and serial. Info opens the Robot popover: vendor, model (`D10 (N212)`), serial (the robot's own), board serial (in capitals), firmware (the login's, else the last one kept), base type, and the cleaning centre's facts only for `base_type` `cleaning_center`.
 - Pills, in order, on the card and the top block: presence (Offline with when last heard; on the robot page a button opening the Connection popover), state (tone and icon per state in `STATES`/`ACTIONS`, the action after a line unless `invalid`), one per error (yellow Warning for severity `warning`, red Error otherwise, the code after a line), Docked, the cleaning centre's (only for `cleaning_center`; a bag status of the text `"NULL"` is none), battery ("Battery: 90%", yellow from 40%, red from 15%, charging or quick boost after a line).
 - Last run: when the run started and whether on the base, then the `AUTONOMY` steps reached in time order; steps at -1 are not shown.
@@ -298,8 +312,9 @@ What `web.py` answers besides `static/`, all JSON. The README does not mention i
 | `GET` | Content |
 | --- | --- |
 | `/api/robots` | every robot without its `state_json` |
-| `/api/robot?vendor=V&serial=S` | `robot` with `state_json`; latest 25 `events` and 10 `maps`, newest first, or `events=N` (≤ 1000) and `maps=N` (≤ 100), with `more`/`more_maps`; all `floorplans`, last accepted first; `floorplan_maps`, older maps those were made of (empty when `more_maps` is false); the `tracks`; `map_names` (`rank_uuid`, `name`); or 404 |
+| `/api/robot?vendor=V&serial=S` | `robot` with `state_json`; latest 25 `events`, 10 `maps` and 25 `logs`, newest first, or `events=N` (≤ 1000), `maps=N` (≤ 100) and `logs=N` (≤ 1000), with `more`/`more_maps`/`more_logs`; all `floorplans`, last accepted first; `floorplan_maps`, older maps those were made of (empty when `more_maps` is false); the `tracks`; `map_names` (`rank_uuid`, `name`); or 404 |
 | `/api/map?vendor=V&serial=S&id=N` | one map whole as `map`, or 404 |
+| `/api/log?vendor=V&serial=S&log_id=L` | the log file itself, as an attachment, or 404 |
 | `/api/setup` | `address` (`public_address`, empty for none) and `ca` (text of `ca.crt` or `null`) |
 
 `/api/robots` and `/api/robot` also give `now`, `version`, and `home_assistant`: `null` without `mqtt_host`, else `connected` and `error`.
@@ -331,12 +346,16 @@ curl -X POST -G -H 'Origin: http://localhost:8080' 'http://localhost:8080/api/tr
 | `/api/settings` | `action=robot_language`, `cleaning_options` or `ota_updates` to read; `set_<name>` with `value=JSON` | `settings.*` |
 | `/api/floorplan` | `action=promote` with `map=N`; `update` with `map=N`, `old_rank_uuid=U`; `demote` with `rank_uuid=U` | `maps.promote_floorplan` for the first two, `maps.demote_floorplan` |
 | `/api/track` | `action=zone` with `rank_uuid=U`, `zone=JSON`, and `track_uuid=T` to change one; `nogo` with `rank_uuid=U`, `lines=JSON`; `delete` with `track_uuid=T` | `maps.save_track`, `maps.delete_track` |
+| `/api/logs` | `from=D`, `to=D` (`YYYY-MM-DD`, both included), `type=all`, `robot` or `system` | `logs.request_upload` |
+| `/api/log_delete` | `log_id=L`, or `all=1` | nothing: deletes log files from the server |
 | `/api/name` | `name=NAME` | nothing: names the robot |
 | `/api/map_name` | `id=N`, `name=NAME` | nothing: names the map |
 | `/api/map_delete` | `id=N` | nothing: deletes the map and its name |
 | `/api/delete` | — | deletes the robot |
 
-Calls to a robot answer 200 when it answers, with `ability`, the robot's `code` and `body`, `sent`, and for a changed zone the robot accepted `modes_kept` (whether its scheduled runs are known to have their modes; also after the robot's 500); otherwise an `error` with 400 (request refused, saying why), 403 (another site), 409 (not connected), 504 (no answer in 10 s), 502 (connection ended first). `/api/floorplan` and `/api/track` add 404 (map, floor plan or zone not in the database) and 503 (robot accepted, database not written; resend). Names: 200 with `name` as kept (`null` for none), 400 (over 64 characters or a control character), 404, 503. `/api/map_delete`: 200 `{}`, 404, 409 (a floor plan's map, or one being made one), 503. `/api/delete`: 200 `{}`, 404, 503 (still listed; resend).
+Calls to a robot answer 200 when it answers, with `ability`, the robot's `code` and `body`, `sent`, and for a changed zone the robot accepted `modes_kept` (whether its scheduled runs are known to have their modes; also after the robot's 500); otherwise an `error` with 400 (request refused, saying why), 403 (another site), 409 (not connected), 504 (no answer in 10 s), 502 (connection ended first). `/api/floorplan` and `/api/track` add 404 (map, floor plan or zone not in the database) and 503 (robot accepted, database not written; resend). Names: 200 with `name` as kept (`null` for none), 400 (over 64 characters or a control character), 404, 503. `/api/map_delete`: 200 `{}`, 404, 409 (a floor plan's map, or one being made one), 503. `/api/delete`: 200 `{}`, 404, 503 (still listed; resend). `/api/logs` adds 409 for a server robots cannot upload to. `/api/log_delete`: 200 `{}`, 400, 404, 503.
+
+A log file is its `logs` row with a `state`: `received`, `failed` (`error` says why), `waiting` (its URL is still good) or `missing`. `PUT /logs/<token>` is for robots alone: 200, 400 (broke off), 404 (no such URL, or too old), 409 (being sent already), 411, 413, 500.
 
 - A run: `settings` (`mode` `eco`/`turbo`/`auto`/`max`, `navigation_mode` `normal`/`gentle`) and `map`: `null`, or `rank_id`, `track_id` (`null` for the whole floor plan) and `nogo_enabled`.
 - An event: `enabled`; `days`, one or more of `mon`–`sun`; `time` `00:00`–`23:59`; `command` with `ability` `cleaning.start` and `runs` of one floor plan; `id` a string of digits, given by the robot.
@@ -358,6 +377,7 @@ Created with its directory at first start. Times are UTC like `2026-10-08T13:55:
 | `maps` | `id` (arrival order, reusable after a delete); `at`; `vendor`, `serial`; `map_json`, the `maps.create` body whole with Base64 binaries |
 | `floorplans` | `vendor`, `serial`, `rank_uuid`, `map_id`, `at` (accepted); only what this server gave |
 | `tracks` | `vendor`, `serial`, `track_uuid`, `rank_uuid`, `type` (`cleaning` or `no-go`), `name`, `mode` (`NULL` for no-go), `shape_json` (`[[x, y], ...]`, an old zone's `[l, t, r, b]`, or lines `[[x, y, x, y], ...]`), `at` |
+| `logs` | `vendor`, `serial`, `log_id`; `at` (listed); `path`, `type`, `modified` as the robot listed it; `size` (listed, then as it arrived); `received_at`; `error`. The files are in `data/deorbit.logs/<log_id>.log` |
 
 Signatures and binaries in events are replaced by their length, like `<2048 chars>`. The file can be queried while the server runs (`->>` needs SQLite 3.38+):
 

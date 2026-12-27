@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import contextlib
+import http.client
 import json
 import re
 import socket
@@ -15,10 +16,10 @@ from unittest import mock
 from urllib.parse import quote
 
 from deorbit import __main__ as cli
-from deorbit import web
+from deorbit import uploads, web
 from deorbit.auth import RobotId
 from deorbit.commands import (
-    COMMANDS, CORNERS_MAX, DAYS, LINES_MAX, MODES, NAVIGATION_MODES, SETTINGS, ZONE_NAME_MAX, ZONES_MAX,
+    COMMANDS, CORNERS_MAX, DAYS, LINES_MAX, LOG_TYPES, MODES, NAVIGATION_MODES, SETTINGS, ZONE_NAME_MAX, ZONES_MAX,
 )
 from deorbit.config import Config
 from deorbit.mqtt import Mqtt
@@ -980,7 +981,7 @@ class DeleteTests(WebTestCase):
             db.execute("CREATE TRIGGER no_delete BEFORE DELETE ON maps BEGIN SELECT RAISE(ABORT, 'full'); END")
             with self.assertLogs("deorbit", "ERROR") as logs:
                 self.assertEqual(await self.command(self.BOARD1),
-                                 (503, {"error": "the robot could not be deleted from the database"}))
+                                 (503, {"error": "the robot could not be deleted from the server"}))
             self.assertIn("[n/board1] not deleted from the database: full", logs.output[0])
             # By then its key was gone and its connection ended, and its rows are all there, with the disconnect.
             self.assertEqual(await robot.reader.read(), b"")
@@ -1019,7 +1020,7 @@ class EventTests(WebTestCase):
         self.log(2, self.OTHER)
         answer = await self.api(self.BOARD1)
         self.assertEqual(set(answer), {"now", "version", "home_assistant", "robot", "events", "more", "maps", "more_maps",
-                                       "floorplans", "floorplan_maps", "tracks", "map_names"})
+                                       "floorplans", "floorplan_maps", "tracks", "map_names", "logs", "more_logs"})
         self.assertEqual((answer["events"], answer["more"], answer["tracks"], answer["map_names"]), ([], False, [], []))
 
     async def test_events_newest_first_as_stored(self) -> None:
@@ -2912,6 +2913,332 @@ class TrackTests(WebTestCase):
         _, _, painting = await self.fetch("/map.js")
         palettes = re.findall(r"(?m)^    zones: \[\n((?:      \[\d+, \d+, \d+\],\n)*)    \],$", painting.decode())
         self.assertEqual([part.count("\n") for part in palettes], [ZONES_MAX, ZONES_MAX])
+
+
+class LogTests(WebTestCase):
+    """The log files a robot is asked for, lists, and sends to this server (section 7.4 of the spec)."""
+
+    BOARD1 = "vendor=n&serial=board1"
+    ASK = f"/api/logs?{BOARD1}&from=2026-10-01&to=2026-10-06&type=all"
+    DATA = bytes(range(256)) * 1000  # more than is read at once
+    POWER = {"path": "/user/black_box/power.csv", "last_mtime": "2026-10-06", "size": len(DATA), "type": "robot"}
+    OTHER = {"path": "/var/log/messages", "last_mtime": "2026-10-05", "size": 3, "type": "system"}
+
+    async def start(self, **overrides: object) -> Web:
+        web = await super().start(**{"public_address": "127.0.0.1", **overrides})
+        self.server.store.save_state(self.ROBOT, STATE)
+        return web
+
+    async def offered(self, robot: Robot, *files: object) -> list[dict]:
+        """Ask the robot for its logs, have it accept and list ``files``, and return the URLs it is given."""
+        _, (status, told) = await self.answered(robot, self.ASK, {"code": 200, "body": {"message": "ok"}})
+        self.assertEqual((status, told["code"]), (200, 200))
+        listed = await robot.request("logs.list_files", {"files": list(files)}, "list")
+        self.assertEqual((listed["id"], listed["code"]), ("list", 200))
+        return listed["body"]["urls"]
+
+    async def put(self, url: str, data: bytes, *extra: str, length: int | None = None) -> int:
+        """Send ``data`` to a URL as a robot does, and return the status."""
+        base = f"http://127.0.0.1:{self.web.port}"
+        self.assertTrue(url.startswith(f"{base}/logs/"), url)
+        head = (f"PUT {url.removeprefix(base)} HTTP/1.1", f"Host: 127.0.0.1:{self.web.port}",
+                "Content-Type: application/octet-stream", f"Content-Length: {len(data) if length is None else length}", *extra)
+        return int((await self.exchange("\r\n".join((*head, "", "")).encode() + data)).split()[1])
+
+    async def report(self, robot: Robot, log_id: str, state: str, *errors: str) -> None:
+        # Each comes under the ID of the request that asked for the logs, so several have the same.
+        answer = await robot.request("logs.update_status", {"log_id": log_id, "state": state, "errors": list(errors)}, "job")
+        self.assertEqual((answer["id"], answer["code"]), ("job", 200))
+
+    async def logs(self) -> list[dict]:
+        return (await self.api(f"/api/robot?{self.BOARD1}"))["logs"]
+
+    async def states(self) -> dict[str, str]:
+        return {row["path"]: row["state"] for row in await self.logs()}
+
+    def files(self) -> list[Path]:
+        return sorted(self.web._uploads._directory.glob("*"))
+
+    async def test_whole_transaction(self) -> None:
+        await self.start()
+        before = self.files()  # the directory is the test's own, as its database is
+        self.assertEqual(before, [])
+        robot, _ = await self.login()
+        request, (status, told) = await self.answered(robot, self.ASK, {"code": 200, "body": {"message": "ok"}})
+        self.assertEqual(request["body"], {"ability": "logs.request_upload",
+                                           "range": {"from": "2026-10-01", "to": "2026-10-06"}, "type": "all"})
+        self.assertEqual((status, told["code"]), (200, 200))
+        urls = (await robot.request("logs.list_files", {"files": [self.POWER, self.OTHER]}, "list"))["body"]["urls"]
+        self.assertEqual([url["path"] for url in urls], [self.POWER["path"], self.OTHER["path"]])
+        for url in urls:
+            self.assertEqual(set(url), {"path", "url", "log_id"})
+        self.assertEqual(len({url["log_id"] for url in urls} | {url["url"] for url in urls}), 4)
+        self.assertEqual(await self.states(), dict.fromkeys((self.POWER["path"], self.OTHER["path"]), "waiting"))
+        self.assertEqual(await self.put(urls[0]["url"], self.DATA), 200)
+        for _ in range(2):
+            await self.report(robot, urls[0]["log_id"], "completed")
+            await self.report(robot, urls[1]["log_id"], "failed", "Connection refused")
+        self.assertEqual(await self.states(), {self.POWER["path"]: "received", self.OTHER["path"]: "failed"})
+        received, failed = await self.logs()
+        self.assertJustNow(received["received_at"])
+        self.assertEqual((received["size"], received["type"], received["modified"], received["error"]),
+                         (len(self.DATA), "robot", "2026-10-06", None))
+        self.assertEqual((failed["received_at"], failed["error"]), (None, "Connection refused"))
+        status, headers, body = await self.fetch(f"/api/log?{self.BOARD1}&log_id={urls[0]['log_id']}")
+        self.assertEqual((status, headers["Content-Type"], headers["Content-Disposition"], headers["Content-Length"]),
+                         (200, "application/octet-stream", 'attachment; filename="power.csv"', str(len(self.DATA))))
+        self.assertEqual(body, self.DATA)
+        self.assertEqual((await self.fetch(f"/api/log?{self.BOARD1}&log_id={urls[1]['log_id']}"))[0], 404)
+        self.assertEqual((await self.fetch(f"/api/log?vendor=n&serial=board0&log_id={urls[0]['log_id']}"))[0], 404)
+
+    async def test_list_that_comes_right_after_the_answer(self) -> None:
+        await self.start()
+        robot, _ = await self.login()
+        asking = asyncio.create_task(self.command(self.ASK))
+        request = await robot.recv()
+        await robot.send({"type": "response", "id": request["id"], "code": 200, "body": {"message": "ok"}})
+        listed = await robot.request("logs.list_files", {"files": [self.POWER]})
+        self.assertEqual(len(listed["body"]["urls"]), 1)
+        self.assertEqual((await asking)[0], 200)
+
+    async def test_list_that_was_not_asked_for(self) -> None:
+        await self.start()
+        robot, _ = await self.login()
+        listing = {"files": [self.POWER]}
+        self.assertEqual((await robot.request("logs.list_files", listing))["body"], {"urls": []})
+        # Nor is one after the robot refused, and one list is all that is answered with URLs.
+        for code in (403, 404, 400):
+            await self.answered(robot, self.ASK, {"code": code, "body": {"message": "no"}})
+            self.assertEqual((await robot.request("logs.list_files", listing))["body"], {"urls": []})
+        self.assertEqual(len(await self.offered(robot, self.POWER)), 1)
+        self.assertEqual((await robot.request("logs.list_files", listing))["body"], {"urls": []})
+
+    async def test_robot_that_is_still_at_an_earlier_request(self) -> None:
+        await self.start()
+        robot, _ = await self.login()
+        for code in (200, 400):
+            await self.answered(robot, self.ASK, {"code": code, "body": {"message": "?"}})
+        self.assertEqual(len((await robot.request("logs.list_files", {"files": [self.POWER]}))["body"]["urls"]), 1)
+
+    async def test_files_that_cannot_be_taken(self) -> None:
+        await self.start()
+        robot, _ = await self.login()
+        with self.assertLogs("deorbit.uploads", "WARNING") as logs:
+            urls = await self.offered(robot, "x", {}, {"path": ""}, {"path": 1}, {"path": "/\ud800"},
+                                      {"path": "/huge", "size": uploads.SIZE_MAX + 1}, self.POWER, self.POWER,
+                                      {"path": "/bare", "size": "10", "last_mtime": 0})
+        self.assertEqual([url["path"] for url in urls], [self.POWER["path"], "/bare"])
+        self.assertEqual(len(logs.output), 5)
+        huge, _, bare = await self.logs()
+        # Listed all the same, so that it does not go missing without a word.
+        self.assertEqual((huge["path"], huge["state"]), ("/huge", "failed"))
+        self.assertIn("larger than", huge["error"])
+        self.assertEqual((bare["size"], bare["modified"], bare["type"]), (None, None, None))
+
+    async def test_url_is_good_once_and_only_as_given(self) -> None:
+        await self.start()
+        robot, _ = await self.login()
+        (given,) = await self.offered(robot, self.POWER)
+        url = given["url"]
+        self.assertEqual(await self.put(url + "x", b"abc"), 404)
+        target = url.removeprefix(f"http://127.0.0.1:{self.web.port}")
+        for method in ("GET", "POST"):
+            self.assertEqual((await self.fetch(target, method, self.PAGE))[0], 405)
+        self.assertEqual((await self.fetch(target, "PUT"))[0], 411)
+        self.assertEqual((await self.fetch(target, "PUT", ("Transfer-Encoding: chunked", "Content-Length: 1")))[0], 411)
+        for length in ("-1", "x", "1\r\nContent-Length: 2"):
+            self.assertEqual((await self.fetch(target, "PUT", (f"Content-Length: {length}",)))[0], 400)
+        with self.assertLogs("deorbit.uploads", "WARNING"):
+            self.assertEqual(await self.put(url, b"", length=uploads.SIZE_MAX + 1), 413)
+        self.assertEqual(self.files(), [])
+        # None of that spent it.
+        self.assertEqual(await self.put(url, b"abc"), 200)
+        self.assertEqual(await self.put(url, b"def"), 404)
+        self.assertEqual([file.read_bytes() for file in self.files()], [b"abc"])
+
+    async def test_url_that_is_too_old(self) -> None:
+        await self.start()
+        robot, _ = await self.login()
+        with mock.patch.object(uploads, "_URL_LIFETIME", 0.0):
+            (given,) = await self.offered(robot, self.POWER)
+        self.assertEqual(await self.states(), {self.POWER["path"]: "missing"})
+        self.assertEqual(await self.put(given["url"], b"abc"), 404)
+
+    async def test_urls_are_good_for_as_long_as_the_robot_goes_on(self) -> None:
+        await self.start()
+        robot, _ = await self.login()
+        with mock.patch.object(uploads, "_URL_LIFETIME", 0.3):
+            urls = await self.offered(robot, *({"path": f"/{n}"} for n in range(4)))
+            for n, url in enumerate(urls):
+                await asyncio.sleep(0.15)
+                if n == 1:
+                    await self.report(robot, url["log_id"], "failed", "x")
+                else:
+                    self.assertEqual(await self.put(url["url"], b"abc"), 200)
+
+    async def test_refusal_reaches_a_robot_that_sends_all_of_a_large_file(self) -> None:
+        await self.start()
+        robot, _ = await self.login()
+        (given,) = await self.offered(robot, self.POWER)
+
+        def send(url: str) -> int:
+            # Sends the whole file before it looks for an answer, as a simple client does.
+            host, _, path = url.removeprefix("http://").partition("/")
+            connection = http.client.HTTPConnection(host, timeout=5)
+            with contextlib.closing(connection):
+                connection.request("PUT", f"/{path}", b"x" * 5_000_000)
+                return connection.getresponse().status
+
+        self.assertEqual(await asyncio.to_thread(send, given["url"] + "x"), 404)
+        with mock.patch.object(uploads, "SIZE_MAX", 1000), self.assertLogs("deorbit.uploads", "WARNING"):
+            self.assertEqual(await asyncio.to_thread(send, given["url"]), 413)
+        self.assertEqual(await asyncio.to_thread(send, given["url"]), 200)
+        # One that asks first is not told to go on with a file that is refused.
+        self.assertEqual(await self.put(given["url"], b"", "Expect: 100-continue", length=3), 404)
+
+    async def test_requests_that_are_both_refused(self) -> None:
+        await self.start()
+        robot, _ = await self.login()
+        asking = [asyncio.create_task(self.command(self.ASK)) for _ in range(2)]
+        requests = [await robot.recv() for _ in asking]
+        for request in requests:
+            await robot.send({"type": "response", "id": request["id"], "code": 403, "body": {"message": "none"}})
+        await asyncio.gather(*asking)
+        self.assertEqual((await robot.request("logs.list_files", {"files": [self.POWER]}))["body"], {"urls": []})
+
+    async def test_reason_that_cannot_be_written_as_it_is(self) -> None:
+        await self.start()
+        robot, _ = await self.login()
+        urls = await self.offered(robot, self.POWER, self.OTHER)
+        await self.report(robot, urls[0]["log_id"], "failed", "a\ud800")
+        await self.report(robot, urls[1]["log_id"], "failed")
+        self.assertEqual([row["error"] for row in await self.logs()], ["a?", "no reason given"])
+
+    async def test_client_that_waits_to_be_told_to_go_on(self) -> None:
+        await self.start()
+        robot, _ = await self.login()
+        (given,) = await self.offered(robot, self.POWER)
+        self.assertEqual(await self.put(given["url"], b"abc", "Expect: 100-continue"), 100)
+        self.assertEqual(await self.states(), {self.POWER["path"]: "received"})
+
+    async def test_file_that_breaks_off(self) -> None:
+        await self.start()
+        robot, _ = await self.login()
+        (given,) = await self.offered(robot, self.POWER)
+        with self.assertLogs("deorbit.uploads", "WARNING") as logs, mock.patch.object(uploads, "_STALL_TIMEOUT", 0.05):
+            self.assertEqual(await self.put(given["url"], b"abc", length=10), 400)
+        self.assertIn("broke off with 7 of 10 bytes to come: nothing came for 0.05 s", logs.output[0])
+        self.assertEqual(self.files(), [])
+        # The robot may try again, though the spec does not have it do so.
+        self.assertEqual(await self.put(given["url"], b"abc"), 200)
+        # A robot that lost the answer takes the file for one that failed, but it is here.
+        await self.report(robot, given["log_id"], "failed", "timed out")
+        self.assertEqual(await self.states(), {self.POWER["path"]: "received"})
+
+    async def test_file_that_cannot_be_kept(self) -> None:
+        await self.start()
+        robot, _ = await self.login()
+        (given,) = await self.offered(robot, self.POWER)
+        with contextlib.closing(sqlite3.connect(self.server.config.database)) as db, self.assertLogs("deorbit", "ERROR"):
+            db.execute("CREATE TRIGGER no_update BEFORE UPDATE ON logs BEGIN SELECT RAISE(ABORT, 'full'); END")
+            self.assertEqual(await self.put(given["url"], b"abc"), 500)
+            db.execute("DROP TRIGGER no_update")
+        self.assertEqual(self.files(), [])
+        with mock.patch.object(Path, "open", side_effect=OSError(28, "No space left on device")):
+            with self.assertLogs("deorbit.uploads", "ERROR"):
+                self.assertEqual(await self.put(given["url"], b"abc"), 500)
+
+    async def test_delete(self) -> None:
+        await self.start()
+        robot, _ = await self.login()
+        urls = await self.offered(robot, self.POWER, self.OTHER)
+        self.assertEqual(await self.put(urls[0]["url"], b"abc"), 200)
+        drop = f"/api/log_delete?{self.BOARD1}"
+        self.assertEqual((await self.command(drop))[0], 400)
+        self.assertEqual((await self.command(f"{drop}&log_id=x"))[0], 404)
+        self.assertEqual((await self.command(f"{drop}&all=1", ("Host: localhost",)))[0], 403)
+        self.assertEqual(len(self.files()), 1)
+        self.assertEqual(await self.command(f"{drop}&log_id={urls[0]['log_id']}"), (200, {}))
+        self.assertEqual(self.files(), [])
+        self.assertEqual(await self.states(), {self.OTHER["path"]: "waiting"})
+        # One that has yet to come is not taken any more.
+        self.assertEqual(await self.command(f"{drop}&all=1"), (200, {}))
+        self.assertEqual(await self.logs(), [])
+        self.assertEqual(await self.put(urls[1]["url"], b"abc"), 404)
+
+    async def test_file_under_way_is_not_kept_once_its_robot_is_deleted(self) -> None:
+        await self.start(keys=self.registry())
+        robot, _ = await self.login()
+        urls = await self.offered(robot, self.POWER, self.OTHER)
+        self.assertEqual(await self.put(urls[0]["url"], b"abc"), 200)
+        reader, writer = await asyncio.open_connection("127.0.0.1", self.web.port)
+        self.addCleanup(writer.close)
+        target = urls[1]["url"].removeprefix(f"http://127.0.0.1:{self.web.port}")
+        writer.write(f"PUT {target} HTTP/1.1\r\nContent-Length: 6\r\n\r\nabc".encode())
+        async with asyncio.timeout(5):
+            while len(self.files()) < 2:
+                await asyncio.sleep(0.01)
+        self.assertEqual(await self.command(f"/api/delete?{self.BOARD1}"), (200, {}))
+        writer.write(b"d")  # and not the last of it: it is given up at once
+        async with asyncio.timeout(5):
+            self.assertIn(b" 404 ", await reader.readline())
+            await reader.read()
+        self.assertEqual(self.files(), [])
+        writer.close()
+        self.assertEqual(self.server.store.logs(self.ROBOT), [])
+
+    async def test_what_a_stopped_server_left(self) -> None:
+        await self.start()
+        directory = self.web._uploads._directory
+        directory.mkdir(parents=True)
+        for name in ("a.part", "b.log"):
+            (directory / name).write_bytes(b"x")
+        uploads.LogUploads(self.server.store, directory)
+        self.assertEqual([file.name for file in self.files()], ["b.log"])
+
+    async def test_request_that_is_refused(self) -> None:
+        await self.start()
+        robot, _ = await self.login()
+        for query in ("", "from=2026-10-01&to=2026-10-06", "from=2026-10-06&to=2026-10-01&type=all",
+                      "from=2026-02-30&to=2026-10-01&type=all", "from=20261001&to=2026-10-06&type=all",
+                      "from=2026-10-01&to=2026-10-06&type=user"):
+            with self.subTest(query):
+                self.assertEqual((await self.command(f"/api/logs?{self.BOARD1}&{query}"))[0], 400)
+        self.assertEqual((await self.command(self.ASK, ("Host: localhost",)))[0], 403)
+        self.assertEqual((await self.command(self.ASK.replace("board1", "board0")))[0], 409)
+        # The robot was sent none of them.
+        self.assertEqual((await robot.request("firmware.check", {}, "last"))["id"], "last")
+
+    async def test_server_that_robots_cannot_send_files_to(self) -> None:
+        await self.start()
+        for address, said in (("", "public_address"), ("192.168.1.20", "web_host")):
+            with self.subTest(address):
+                # As ``main`` does with an address it finds, before anything is asked of it.
+                self.server.config.public_address = address
+                status, answer = await self.command(self.ASK)
+                self.assertEqual(status, 409)
+                self.assertIn(said, answer["error"])
+
+    async def test_page_has_the_numbers_and_types_of_the_server(self) -> None:
+        await self.start()
+        _, _, script = await self.fetch("/app.js")
+        self.assertIn(f"const LOGS_STEP = {web._LOGS};", script.decode())
+        self.assertIn(f"const LOGS_MAX = {web._MAX_LOGS};", script.decode())
+        listed = re.search(r"^const LOG_TYPES = (.*);$", script.decode(), re.M)[1]
+        self.assertEqual(tuple(re.findall(r"\['(\w+)',", listed)), LOG_TYPES)
+
+    async def test_no_more_files_than_asked_for(self) -> None:
+        await self.start()
+        robot, _ = await self.login()
+        await self.offered(robot, *({"path": f"/{n}"} for n in range(3)))
+        for count, more in ((2, True), (3, False)):
+            answer = await self.api(f"/api/robot?{self.BOARD1}&logs={count}")
+            self.assertEqual(([row["path"] for row in answer["logs"]], answer["more_logs"]), ([f"/{n}" for n in range(count)], more))
+
+    def test_file_name(self) -> None:
+        for path, name in (("/a/power.csv", "power.csv"), ("/a/..", "log"), ("/a/", "log"), ('/a/"x\r\ny é', "_x__y__"),
+                           ("/a/.bashrc", "bashrc")):
+            self.assertEqual(web._file_name(path), name)
 
 
 class ServeTests(ServerTestCase):

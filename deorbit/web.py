@@ -1,23 +1,26 @@
-"""Web UI: a plain HTTP listener that shows the robots in the database with their events and maps, names a robot and its maps, sends it commands, reads and changes its schedule and its settings, has it keep and drop floor plans and their zones and no-go lines, and deletes it or one of its maps."""
+"""Web UI: a plain HTTP listener that shows the robots in the database with their events and maps, names a robot and its maps, sends it commands, reads and changes its schedule and its settings, has it keep and drop floor plans and their zones and no-go lines, has it upload its log files, which it takes, and deletes it, one of its maps or its log files."""
 
 import asyncio
 import hashlib
+import ipaddress
 import json
 import logging
 import math
+import re
 import socket
 import time
 import unicodedata
 import uuid
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from functools import partial
 from http import HTTPStatus
 from importlib import resources
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, BinaryIO
 from urllib.parse import parse_qs
 
 from .auth import RobotId, model
-from .commands import ZONES_MAX, command, floorplan, restored, scheduled, scheduling, settings, track
+from .commands import ZONES_MAX, command, floorplan, log_upload, restored, scheduled, scheduling, settings, track
 from .session import Session, describe
 from .store import StoreError, now
 
@@ -68,10 +71,18 @@ _MAX_EVENTS = 1000
 # leave them out, so these are kept lower.
 _MAPS = 10
 _MAX_MAPS = 100
+# The same for its log files.
+_LOGS = 25
+_MAX_LOGS = 1000
 # The largest number a row of a table can have, which is the most the ``id`` of a map can be.
 _MAX_ID = 2**63 - 1
 # The most characters the name given to a robot, or to a map, may have.
 _MAX_NAME = 64
+
+# What the path of a URL that a robot is given for a log file starts with. The rest is the secret that lets it send one there.
+_UPLOADS = "/logs/"
+# How much of a log file is read at once to be sent to a browser.
+_CHUNK = 64 * 1024
 
 # Sent with every response. Each connection carries one request. Nothing is
 # cached, so a state on screen is never a stale one and an upgraded server is
@@ -88,6 +99,18 @@ _HEADERS = (
 
 class WebError(Exception):
     """The web UI cannot listen on its address."""
+
+
+class _Early(bytes):
+    """A response given before all that the request has was read."""
+
+
+@dataclass
+class _Download:
+    """A response whose body is a file: what comes before that, and the file, which whoever sends it closes."""
+
+    head: bytes
+    file: BinaryIO
 
 
 def _finite(value: object) -> object:
@@ -136,11 +159,12 @@ def _version(pages: dict[str, tuple[str, bytes]]) -> str:
     return digest.hexdigest()[:16]
 
 
-def _response(status: int, kind: str, body: bytes, *, extra: str = "", bodiless: bool = False) -> bytes:
+def _response(status: int, kind: str, body: bytes, *, extra: str = "", bodiless: bool = False, size: int | None = None) -> bytes:
+    """A whole response, or with the ``size`` of a body that follows by itself, the head of one."""
     head = (
         f"HTTP/1.1 {status} {HTTPStatus(status).phrase}\r\n"
         f"Content-Type: {kind}\r\n"
-        f"Content-Length: {len(body)}\r\n"
+        f"Content-Length: {len(body) if size is None else size}\r\n"
         f"{_HEADERS}{extra}\r\n"
     )
     return head.encode("ascii") + (b"" if bodiless else body)
@@ -150,6 +174,20 @@ def _refusal(status: int, extra: str = "") -> bytes:
     return _response(status, _TEXT, f"{HTTPStatus(status).phrase}\n".encode(), extra=extra)
 
 
+def _headers(head: bytes) -> dict[str, list[str]]:
+    """What a request gives for each header, by its name in lowercase."""
+    said: dict[str, list[str]] = {}
+    for line in head.decode("latin-1").split("\r\n")[1:]:
+        name, _, value = line.partition(":")
+        said.setdefault(name.lower(), []).append(value.strip())
+    return said
+
+
+def _file_name(path: str) -> str:
+    """The name a browser is to save a file under that a robot has at ``path``, which is of the robot's making."""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", path.rpartition("/")[2]).lstrip(".") or "log"
+
+
 def _own_page(head: bytes) -> bool:
     """Whether a request comes from a page that this server served.
 
@@ -157,15 +195,20 @@ def _own_page(head: bytes) -> bool:
     UI's own page that is the host the request was sent to. A request from any
     other site fails this, and so does one that names no origin at all.
     """
-    said: dict[str, list[str]] = {}
-    for line in head.decode("latin-1").split("\r\n")[1:]:
-        name, _, value = line.partition(":")
-        said.setdefault(name.lower(), []).append(value.strip().lower())
-    hosts, origins = said.get("host", []), said.get("origin", [])
+    said = _headers(head)
+    hosts, origins = ([value.lower() for value in said.get(name, [])] for name in ("host", "origin"))
     if len(hosts) != 1 or len(origins) != 1:
         return False
     scheme, _, origin = origins[0].partition("://")
     return scheme in ("http", "https") and hosts[0] != "" and origin == hosts[0]
+
+
+def _loopback(host: str) -> bool:
+    """Whether ``host`` is an address that only this machine reaches."""
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:  # a name
+        return host.lower() == "localhost"
 
 
 class Web:
@@ -174,6 +217,7 @@ class Web:
         self._store = server.store
         self._sessions = server.sessions
         self._delete_robot = server.delete
+        self._uploads = server.uploads
         self._mqtt = mqtt  # Home Assistant, where the server is set to put the robots there
         static = resources.files(__package__) / "static"
         self._pages = {path: (kind, (static / name).read_bytes()) for path, (name, kind) in _PAGES.items()}
@@ -193,6 +237,8 @@ class Web:
             "/api/name": self._rename,
             "/api/map_name": self._rename_map,
             "/api/map_delete": self._delete_map,
+            "/api/logs": self._request_logs,
+            "/api/log_delete": self._delete_logs,
             "/api/delete": self._delete,
         }
         self._listener: asyncio.Server | None = None
@@ -229,9 +275,17 @@ class Web:
         try:
             # Not under a timeout as a whole: a command waits for its robot, which has a limit of its own.
             peer = writer.get_extra_info("peername")
-            answer = await self._respond(reader, peer[0] if peer else "?")
+            answer = await self._respond(reader, writer, peer[0] if peer else "?")
+            if isinstance(answer, _Download):
+                answer = await self._send_file(writer, answer)
             async with asyncio.timeout(_TIMEOUT):
                 writer.write(answer)
+                if isinstance(answer, _Early):
+                    # Closed with something left to read, the connection would be reset, and the answer lost with it.
+                    # So it is closed at this end only, and what still comes is read and dropped.
+                    writer.write_eof()
+                    while await reader.read(_CHUNK):
+                        await asyncio.sleep(0)
                 writer.close()  # once what was just written has gone out
                 await writer.wait_closed()
         except (TimeoutError, OSError):
@@ -243,7 +297,21 @@ class Web:
             if not writer.transport.is_closing() or writer.transport.get_write_buffer_size():
                 writer.transport.abort()
 
-    async def _respond(self, reader: asyncio.StreamReader, client: str) -> bytes:
+    async def _send_file(self, writer: asyncio.StreamWriter, answer: _Download) -> bytes:
+        """Send all of a response whose body is a file but the end of it, which is returned."""
+        with answer.file as file:
+            rest = answer.head
+            while chunk := file.read(_CHUNK):
+                # A limit to each part, not to the whole, which may be large.
+                async with asyncio.timeout(_TIMEOUT):
+                    writer.write(rest)
+                    await writer.drain()
+                # drain returns at once where the browser keeps up, which would leave nothing else a turn.
+                await asyncio.sleep(0)
+                rest = chunk
+        return rest
+
+    async def _respond(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, client: str) -> bytes | _Download:
         """Read one request and return the whole response to it."""
         try:
             async with asyncio.timeout(_TIMEOUT):
@@ -254,16 +322,17 @@ class Web:
             head, answer, took = b"", _refusal(431), 0.0
         else:
             started = time.monotonic()
-            answer = await self._answer(head)
+            answer = await self._answer(head, reader, writer)
             took = time.monotonic() - started
         if log.isEnabledFor(logging.DEBUG):
             # The request line as given, quoted since anyone may send anything, and the status that _response wrote.
             line = head.split(b"\r\n", 1)[0].decode("latin-1")
-            log.debug("web UI: %s %r: %s in %.0f ms", client, line, answer[9:12].decode(), took * 1000)
+            status = (answer.head if isinstance(answer, _Download) else answer)[9:12].decode()
+            log.debug("web UI: %s %r: %s in %.0f ms", client, line, status, took * 1000)
         return answer
 
-    async def _answer(self, head: bytes) -> bytes:
-        """The whole response to a request of this head."""
+    async def _answer(self, head: bytes, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> bytes | _Download:
+        """The whole response to a request of this head. Only a log file that a robot sends has a body, which is read here."""
         try:
             method, target, version = head.split(b"\r\n", 1)[0].decode("ascii").split(" ")
         except ValueError:  # not three parts, or not ASCII
@@ -271,6 +340,11 @@ class Web:
         if not version.startswith("HTTP/1.") or not target.startswith("/"):
             return _refusal(400)
         path, _, query = target.partition("?")
+        if path.startswith(_UPLOADS):
+            # From a robot and from no page, so what lets it in is the secret in the path.
+            if method != "PUT":
+                return _refusal(405, "Allow: PUT\r\n")
+            return await self._receive(path.removeprefix(_UPLOADS), _headers(head), reader, writer)
         try:
             if path in self._posts:
                 if method != "POST":
@@ -282,6 +356,17 @@ class Web:
                 status, kind, body = await self._posts[path](query)
             elif method not in ("GET", "HEAD"):
                 return _refusal(405, "Allow: GET, HEAD\r\n")
+            elif path == "/api/log" and (found := self._open_log(query)):
+                name, file = found
+                size = file.seek(0, 2)
+                file.seek(0)
+                extra = f'Content-Disposition: attachment; filename="{_file_name(name)}"\r\n'
+                # Its head has the size of the file and not of the body it is made with, which is none.
+                start = _response(200, "application/octet-stream", b"", extra=extra, size=size)
+                if method == "HEAD":
+                    file.close()
+                    return start
+                return _Download(start, file)
             else:
                 status, kind, body = self._route(path, query)
         except StoreError as exc:
@@ -304,7 +389,7 @@ class Web:
         if path == "/api/robot":
             asked = parse_qs(query)
             limits = {}
-            for name, given, most in (("events", _EVENTS, _MAX_EVENTS), ("maps", _MAPS, _MAX_MAPS)):
+            for name, given, most in (("events", _EVENTS, _MAX_EVENTS), ("maps", _MAPS, _MAX_MAPS), ("logs", _LOGS, _MAX_LOGS)):
                 limits[name] = _number(asked, name, most, given)
                 if limits[name] is None:
                     return 400, _JSON, _json({"error": f"{name} must be a number from 1 to {most}"})
@@ -315,6 +400,7 @@ class Web:
             # One more of each than was asked for tells whether there are older ones.
             events = self._store.events(robot, limits["events"] + 1)
             maps = self._store.maps(robot, limits["maps"] + 1)
+            logs = self._uploads.listed(robot, limits["logs"] + 1)
             listed, older = maps[: limits["maps"]], len(maps) > limits["maps"]
             answer = {
                 "now": now(),
@@ -332,6 +418,8 @@ class Web:
                 "tracks": self._store.tracks(robot),
                 # The event of an upload names its map by what the robot knows it by, and the map may be one of any age.
                 "map_names": self._store.map_names(robot),
+                "logs": logs[: limits["logs"]],
+                "more_logs": len(logs) > limits["logs"],
             }
             return 200, _JSON, _json(answer)
         if path == "/api/map":
@@ -342,6 +430,8 @@ class Web:
             if row is None:
                 return 404, _JSON, _json({"error": "no such map in the database"})
             return 200, _JSON, _json({"map": row})
+        if path == "/api/log":  # one that was found is answered with the file itself
+            return 404, _JSON, _json({"error": "no such log file on the server"})
         return 404, _TEXT, b"Not Found\n"
 
     async def _command(self, query: str) -> tuple[int, str, bytes]:
@@ -589,6 +679,81 @@ class Web:
         log.info("[%s] map %d deleted", robot, number)
         return 200, _JSON, _json({})
 
+    async def _request_logs(self, query: str) -> tuple[int, str, bytes]:
+        """Have a robot upload its log files of the days the query names, and answer as for a command.
+
+        The files come after the answer: the robot lists them to the server,
+        which gives it a URL of this listener for each (section 7.4 of the spec).
+        """
+        asked = parse_qs(query)
+        try:
+            ability, params = log_upload(*(asked.get(key, [""])[0] for key in ("from", "to", "type")))
+        except ValueError as exc:
+            return 400, _JSON, _json({"error": str(exc)})
+        robot = _named(asked)
+        if (why := self._unreachable()) is not None:
+            return 409, _JSON, _json({"error": why})
+        address = self._config.public_address
+        host = f"[{address}]" if ":" in address else address
+        # Plain HTTP, as this listener speaks nothing else. The spec leaves open whether every robot takes such a URL.
+        undo = self._uploads.expect(robot, f"http://{host}:{self.port}{_UPLOADS}")
+        accepted = False
+
+        def note() -> bool:
+            nonlocal accepted
+            accepted = True
+            return True
+
+        answer = await self._call(robot, ability, params, note)
+        # A robot that refused, or was never asked, lists nothing. One that did not answer may yet.
+        if not accepted and answer[0] in (200, 409):
+            undo()
+        return answer
+
+    def _unreachable(self) -> str | None:
+        """Why a robot could not send a file to this listener, as far as the settings tell, or ``None``."""
+        address, host = self._config.public_address, self._config.web_host
+        if not address:
+            return "the server does not know the address robots reach it at: set public_address in deorbit.yml"
+        if _loopback(host) and not _loopback(address):
+            return f"robots cannot send files to the web page's address, {host}: set web_host to 0.0.0.0 in deorbit.yml"
+        return None
+
+    async def _receive(
+        self, token: str, said: dict[str, list[str]], reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> bytes:
+        """Take a log file that a robot sends, and answer 200, which is all it takes for success, once it is kept."""
+        lengths = said.get("content-length", [])
+        if not lengths or "transfer-encoding" in said:
+            return _Early(_refusal(411))
+        if len(lengths) > 1 or not re.fullmatch(r"[0-9]{1,18}", lengths[0]):
+            return _Early(_refusal(400))
+
+        def begin() -> None:
+            if [value.lower() for value in said.get("expect", [])] == ["100-continue"]:
+                writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+
+        status = await self._uploads.receive(token, int(lengths[0]), reader, begin)
+        return _response(200, _TEXT, b"") if status == 200 else _Early(_refusal(status))
+
+    def _open_log(self, query: str) -> tuple[str, BinaryIO] | None:
+        """The log file the query names, by the path the robot has it under, or ``None`` when it is not here."""
+        asked = parse_qs(query)
+        return self._uploads.open(_named(asked), asked.get("log_id", [""])[0])
+
+    async def _delete_logs(self, query: str) -> tuple[int, str, bytes]:
+        """Delete the robot's log file that the query names, or all of them where it says so. The robot keeps its own."""
+        asked = parse_qs(query)
+        robot, log_id = _named(asked), asked.get("log_id", [None])[0]
+        if log_id is None and asked.get("all") != ["1"]:
+            return 400, _JSON, _json({"error": "log_id must name a log file, or all be 1"})
+        if log_id is not None and self._store.log(robot, log_id) is None:
+            return 404, _JSON, _json({"error": "no such log file in the database"})
+        if not self._uploads.delete(robot, log_id):
+            return 503, _JSON, _json({"error": "not every log file could be deleted"})
+        log.info("[%s] %s deleted", robot, "all log files" if log_id is None else f"log file {log_id}")
+        return 200, _JSON, _json({})
+
     async def _delete(self, query: str) -> tuple[int, str, bytes]:
         """Delete the robot the query names: all that the database holds of it, its key, and the session it has."""
         robot = _named(parse_qs(query))
@@ -601,7 +766,7 @@ class Web:
             log.error("[%s] not deleted: its key could not be removed: %s", robot, describe(exc))
             return 503, _JSON, _json({"error": f"the robot's key could not be deleted: {exc.strerror or exc}"})
         if not deleted:
-            return 503, _JSON, _json({"error": "the robot could not be deleted from the database"})
+            return 503, _JSON, _json({"error": "the robot could not be deleted from the server"})
         log.info("[%s] deleted", robot)
         return 200, _JSON, _json({})
 

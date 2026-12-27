@@ -9,6 +9,7 @@ from .auth import Authenticator, RobotId, delete_key, load_keys
 from .config import Config
 from .session import Session, describe
 from .store import Store
+from .uploads import LogUploads
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +40,8 @@ class Server:
             log.info("%d robot key(s) loaded from %s", len(keys), config.keys)
         # Opened last, so that nothing above can fail and leave it open.
         self.store = Store(config.database)
+        # The log files robots upload are beside the database, in a directory named after it.
+        self.uploads = LogUploads(self.store, config.database.with_suffix(".logs"))
 
     @property
     def port(self) -> int:
@@ -86,9 +89,9 @@ class Server:
             del self.sessions[session.robot]
 
     async def delete(self, robot: RobotId) -> bool:
-        """Forget a robot: remove its key, end its sessions and delete all that the database holds of it.
+        """Forget a robot: remove its key, end its sessions and delete its log files and all that the database holds of it.
 
-        Says whether the database now holds nothing of it. A key file that
+        Says whether the log files are gone and the database now holds nothing of it. A key file that
         cannot be removed is an ``OSError``, raised before anything else is done.
         """
         if self.config.keys is not None:
@@ -103,7 +106,8 @@ class Server:
                 session.close("robot deleted")
             await asyncio.wait([task for _, task in ending])
         # Nothing was awaited since no session of the robot's was found, so none has begun.
-        return self.store.delete(robot)
+        # The files first: without the rows, nothing would know of one that is left.
+        return self.uploads.forget(robot) and self.store.delete(robot)
 
     async def _prune(self) -> None:
         """Delete the events older than ``keep_events_days``, now and every ``_PRUNE_INTERVAL`` from then on."""

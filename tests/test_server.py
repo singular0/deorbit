@@ -872,7 +872,7 @@ class ConsoleTests(ServerTestCase):
             "INFO:deorbit.services:[n/board1] linked to user 'u1'",
             "INFO:deorbit.services:[n/board1] firmware check from version '1.7.0': no update offered",
             "INFO:deorbit.services:[n/board1] offers 2 log file(s) to upload: none asked for",
-            "INFO:deorbit.services:[n/board1] log upload 'log-1': 'failed'",
+            "INFO:deorbit.services:[n/board1] log upload 'log-1': 'failed': ['x']",
             "INFO:deorbit.services:[n/board1] map 'r1' uploaded: saved",
             "INFO:deorbit.services:[n/board1] map 'r1' uploaded again: already saved",
             # Nothing of the state, which a robot sends at every change.
