@@ -4852,12 +4852,15 @@ function runPanel(mine, body) {
   const title = live || cleaning(robot) ? 'Current run' : 'Last run';
   // The size of one still `in_progress` is 0 whatever was cleaned.
   const cleaned = areaOf(live ? runs.filter((run) => over(run) && run.state !== 'in_progress') : runs);
+  // By the run's map, as that of a floor plan is. The start of one under way moves with a pause.
+  const lasted = known && !live ? took(record(known.given.timing)) : null;
   return panel(called ? [`${title} · `, h('span', { class: 'heading-name' }, called)] : title,
     picture ? h('div', { class: 'slot-form' }, list, h('div', { class: 'slot-picture' }, picture)) : list, {
       wide: true,
       meta: [
         word(known?.given.started_by) && ['Started by', known.given.started_by],
         cleaned && ['Size', cleaned],
+        lasted && ['Duration', lasted],
         typeof known?.paused === 'number' && known.paused > 0 && ['Paused for', lasting(known.paused)],
       ].filter(Boolean),
       // A pause is on the node of the area it is in.
