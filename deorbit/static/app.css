@@ -540,21 +540,12 @@ h1 {
   z-index: 2;
   display: grid;
   gap: 10px;
-  width: 420px;
+  width: 480px;
   padding: 16px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-box);
   background: var(--surface);
   box-shadow: 0 24px 56px -20px #00000099;
-}
-
-.start-field {
-  display: grid;
-  grid-template-columns: 6.5em minmax(0, 1fr);
-  align-items: center;
-  gap: 12px;
-  color: var(--muted);
-  font-size: var(--text-sm);
 }
 
 .start-menu > .hint {
@@ -1585,7 +1576,7 @@ td.cell-clock {
   padding: 0;
 }
 
-.slot-fields > .button.tool {
+.area-line > .button.tool {
   width: var(--control);
   height: var(--control);
 }
@@ -1943,10 +1934,9 @@ td.cell-clock {
 
 .slot-form dd > input:not(.switch),
 .slot-form dd > select,
-.slot-fields > select,
+.area-line > select,
 .setting-form dd > select,
 .setting-form dd > input:not(.switch),
-.start-field > select,
 .popover-form > input,
 .popover-field > input,
 .popover-field > select {
@@ -1963,32 +1953,53 @@ td.cell-clock {
 
 /* A floor plan is a longer line than a narrow screen is wide, and a language may be. */
 .slot-form dd > select,
-.slot-fields > select,
+.area-line > select,
 .setting-form dd > select {
   min-width: 0;
   max-width: 100%;
 }
 
-/* The area or zone of a run on a line of its own, and under it the mode and the navigation it is cleaned in, its no-go lines switch and the buttons that take a later run out and add one, side by side. */
-.slot-fields {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  align-items: center;
+/*
+  The areas of an event or of a start: a line to each under the names of the columns, which share their widths, so
+  that its area has what the mode, the navigation, the switch of the no-go lines and the button that takes a later
+  one out leave. Add area is under them.
+*/
+.areas {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.area-lines {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(3, auto);
   gap: 8px;
+  width: 100%;
 }
 
-.slot-fields > select:first-child {
-  flex: 1 0 100%;
+/* A line after the first has a button at its end. */
+.area-lines:has(.button) {
+  grid-template-columns: minmax(0, 1fr) repeat(4, auto);
 }
 
-.slot-fields > select + select,
-.slot-fields > button,
-.slot-fields > .nogo {
-  flex: none;
+.area-names,
+.area-line {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
 }
 
-/* A switch that is named beside it, where the field of the line is no line of its own. */
+.area-names {
+  margin-bottom: -4px;
+  color: var(--muted);
+  font-size: var(--text-label);
+  text-align: left;
+}
+
+/* The name of the switch is that of its column. */
 .nogo {
   display: inline-flex;
   align-items: center;
@@ -1997,17 +2008,58 @@ td.cell-clock {
   font-size: var(--text-sm);
 }
 
-/* The menu of the Start button gives each field the width it has. */
-.start-field > select {
-  width: 100%;
-  min-width: 0;
+.nogo > span {
+  display: none;
+}
+
+/* Too narrow for the columns: an area takes a line of its own, and what it is set to the next, the switch with its name before it. */
+@container (max-width: 380px) {
+  .area-names {
+    display: none;
+  }
+
+  .area-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .area-line + .area-line {
+    margin-top: 6px;
+  }
+
+  .area-line > select {
+    padding: 0 6px;
+  }
+
+  .area-line > select:first-child {
+    order: -2;
+    flex: 1 0 100%;
+  }
+
+  /* The button that takes an area out stands beside it, as there may be no room for it after the switch. */
+  .area-line:has(> .button) > select:first-child {
+    flex-basis: calc(100% - var(--control) - 8px);
+  }
+
+  .area-line > .button {
+    order: -1;
+  }
+
+  .nogo > span {
+    display: inline;
+  }
+}
+
+/* In the form of an event they take the whole of their line, which has no name before it. */
+.areas-item > dd {
+  flex: 1;
 }
 
 /* A choice that a run on no floor plan does not have, a floor plan to start on off the base, or a setting while the robot is asked. */
 .slot-form dd > select:disabled,
-.slot-fields > select:disabled,
-.setting-form dd > select:disabled,
-.start-field > select:disabled {
+.area-line > select:disabled,
+.setting-form dd > select:disabled {
   color: var(--faint);
 }
 
@@ -2342,17 +2394,12 @@ td.cell-clock {
     font-size: var(--text-h3);
   }
 
-  /* Too narrow to open over the page from beside the robot's picture: the menu of the Start button takes a line of its own under the commands, its names over its fields. */
+  /* Too narrow to open over the page from beside the robot's picture: the menu of the Start button takes a line of its own under the commands. */
   .start-menu {
     position: static;
     flex-basis: 100%;
     width: auto;
     box-shadow: none;
-  }
-
-  .start-field {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 4px;
   }
 
   .tab {

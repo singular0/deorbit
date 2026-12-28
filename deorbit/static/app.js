@@ -3253,40 +3253,43 @@ function zoneMode(known) {
 
 /**
  * The areas of a start or of an event of the schedule, which both set the same
- * way: a line to each, the first with the floor plan and zone in the Area
- * field, each later one a zone of that floor plan, and on every line beside
- * its area the mode and the navigation of its run, a switch for its no-go
- * lines and, at the end of the last, Add area, which a line after the first
- * also has a button that takes it out before. `state` is what is set, the
- * view's `start` or the form's draft: the `floor` and `zone` of the first area, its `mode`,
- * `navigation` and `nogo`, and in `more` the `zone`, `mode`, `navigation` and
- * `nogo` of each area after it. A zone chosen puts its own mode in its area; a
- * new area is in the navigation, and minds the no-go lines, as the one before
- * it. `floors` are the choices as `placeField` has them, `row` makes the line
- * of a label and what it holds, `nogoFor` says whether a floor plan chosen
+ * way: a line to each under the names of the columns, the first with the floor
+ * plan and zone in one field, each later one a zone of that floor plan, and on
+ * every line beside its area the mode and the navigation of its run, a switch
+ * for its no-go lines and, after the first, a button that takes it out. Under
+ * them is Add area. `state` is what is set, the view's `start` or the form's
+ * draft: the `floor` and `zone` of the first area, its `mode`, `navigation` and
+ * `nogo`, and in `more` the `zone`, `mode`, `navigation` and `nogo` of each area
+ * after it. A zone chosen puts its own mode in its area; a new area is in the
+ * navigation, and minds the no-go lines, as the one before it. `floors` are the
+ * choices as `placeField` has them, `nogoFor` says whether a floor plan chosen
  * minds its no-go lines to begin with, `changed` is told whenever what is set
  * changes, and `away` is why the first area cannot be chosen, where it cannot.
  * The fields are put right as a choice is made, since no field draws the page
  * again; Add area and Remove do, and put the keyboard where it was.
  */
-function areaRows(mine, state, { focus, floors, row, nogoFor, changed, away = null }) {
+function areaRows(mine, state, { focus, floors, nogoFor, changed, away = null }) {
   const zonesOf = (uuid) => floors.find((each) => each.uuid === uuid)?.zones ?? [];
-  // A switch for the no-go lines of an area, which names itself to the eye and the input to a screen reader.
+  // A switch for the no-go lines of an area. The name of its column says what it is, and where there is no room for the
+  // columns the word before it; the input names itself to a screen reader.
   const nogoSwitch = (id, area, label) => yesNo(label, id, area.nogo, (on) => {
     area.nogo = on;
     changed();
   });
-  const labelled = (input) => h('label', { class: 'nogo' }, h('span', null, 'No-go lines'), input);
+  const labelled = (input) => h('label', { class: 'nogo', title: 'No-go lines' }, h('span', null, 'No-go'), input);
   const listed = zonesOf(state.floor);
   // A run after the first: its zone, its mode, navigation and no-go lines side by side, and a button that takes it out.
   const later = (each, n) => {
     const mode = modeField(`${focus}-zone-${n}-mode`, each.mode, (value) => { each.mode = value; changed(); }, `Mode of area ${n + 2}`);
     const place = h('select', {
       'aria-label': `Area ${n + 2}`,
+      // Whole, as the field may be too narrow for it.
+      title: listed.find((known) => known.track === each.zone)?.label,
       'data-focus': `${focus}-zone-${n}`,
       onchange: ({ target }) => {
         const known = listed[Number(target.value)];
         each.zone = known.track;
+        target.title = known.label;
         // The zone's own mode, as the floor plan keeps it.
         const own = zoneMode(known);
         if (own) {
@@ -3295,8 +3298,9 @@ function areaRows(mine, state, { focus, floors, row, nogoFor, changed, away = nu
         }
         changed();
       },
-    }, listed.map((known, k) => h('option', { value: String(k), selected: known.track === each.zone }, known.label)));
-    return row(`Area ${n + 2}`, h('div', { class: 'slot-fields' },
+    // Set in as the zones are in the field of the first area, so that the names stand under one another.
+    }, listed.map((known, k) => h('option', { value: String(k), selected: known.track === each.zone }, `${ZONE_INDENT}${known.label}`)));
+    return h('div', { class: 'area-line' },
       place,
       mode,
       navigationField(`${focus}-zone-${n}-navigation`, each.navigation, (value) => { each.navigation = value; changed(); }, `Navigation of area ${n + 2}`),
@@ -3314,7 +3318,7 @@ function areaRows(mine, state, { focus, floors, row, nogoFor, changed, away = nu
           // To the area that took its place, or else to Add area.
           app.querySelector(`[data-focus="${focus}-zone-${n < state.more.length ? n : 'add'}"]`)?.focus();
         },
-      }, icon('cross'))));
+      }, icon('cross')));
   };
   const laterRows = state.more.map(later);
   const firstMode = modeField(`${focus}-mode`, state.mode, (value) => { state.mode = value; changed(); });
@@ -3333,9 +3337,8 @@ function areaRows(mine, state, { focus, floors, row, nogoFor, changed, away = nu
   };
   // An area on the first of those, in the navigation of the area before it and minding the lines as that does, in the mode its zone is kept with.
   const addButton = h('button', {
-    class: 'button tool',
+    class: 'button',
     type: 'button',
-    'aria-label': 'Add area',
     'data-focus': `${focus}-zone-add`,
     onclick: () => {
       const [next] = left();
@@ -3346,19 +3349,18 @@ function areaRows(mine, state, { focus, floors, row, nogoFor, changed, away = nu
       drawRobot(mine);
       app.querySelector(`[data-focus="${focus}-zone-${state.more.length - 1}"]`)?.focus();
     },
-  }, icon('plus'));
+  }, icon('plus'), 'Add area');
   // Add area is there while the first area is a zone, and can be pressed while there is one left.
   const addable = () => {
     addButton.hidden = state.zone === '';
     addButton.disabled = left().length === 0;
-    addButton.title = addButton.disabled ? 'Add area: no other area of this floor plan is listed' : 'Add area';
+    addButton.title = addButton.disabled ? 'Add area: no other area of this floor plan is listed' : '';
   };
-  const firstFields = h('div', { class: 'slot-fields' },
+  const firstLine = h('div', { class: 'area-line' },
     firstPlace,
     firstMode,
     navigationField(`${focus}-navigation`, state.navigation, (value) => { state.navigation = value; changed(); }),
     labelled(firstNogo));
-  (laterRows.length > 0 ? laterRows.at(-1).querySelector('.slot-fields') : firstFields).append(addButton);
   addable();
   const choose = (floor, zone) => {
     if (floor !== state.floor) state.nogo = nogoFor(floor);
@@ -3366,7 +3368,8 @@ function areaRows(mine, state, { focus, floors, row, nogoFor, changed, away = nu
     if (state.more.length > 0 && (floor !== state.floor || zone === '')) {
       state.more = [];
       for (const each of laterRows.splice(0)) each.remove();
-      firstFields.append(addButton);
+      // The page is no longer what was last drawn, so an area added again, which may make it that, has to be drawn.
+      mine.drawn = '';
     }
     const own = zone === '' ? null : zoneMode(zonesOf(floor).find((known) => known.track === zone));
     if (own) {
@@ -3380,7 +3383,15 @@ function areaRows(mine, state, { focus, floors, row, nogoFor, changed, away = nu
     addable();
     changed();
   };
-  return { rows: [row('Area', firstFields), ...laterRows], choose };
+  // The names of the columns are for the eye: each field has its own for a screen reader.
+  return h('div', { class: 'areas' },
+    h('div', { class: 'area-lines' },
+      h('div', { class: 'area-names', 'aria-hidden': 'true' },
+        ['Area', 'Mode', 'Navigation'].map((name) => h('span', null, name)),
+        h('span', { title: 'No-go lines' }, 'No-go')),
+      firstLine,
+      laterRows),
+    addButton);
 }
 
 /**
@@ -3449,7 +3460,6 @@ function scheduleForm(mine, robot, plans, event, draft = null, back = null) {
   const areas = set && areaRows(mine, draft, {
     focus: 'plan',
     floors,
-    row: line,
     nogoFor: (floor) => (floor === own ? ownNogo : Boolean(plans.find((known) => known.rank_uuid === floor)?.nogo)),
     changed: depict,
   });
@@ -3473,9 +3483,10 @@ function scheduleForm(mine, robot, plans, event, draft = null, back = null) {
       DAYS.map(([name, label]) => pick(label, `plan-${name}`, draft.days.includes(name), (on) => {
         draft.days = on ? [...draft.days, name] : draft.days.filter((day) => day !== name);
       })))),
-    // Each area has its mode, navigation and no-go lines on its line, as the fields do: in brackets after it where there are
-    // none.
-    set ? areas.rows : runs.length > 0 ? runs.map(said) : line('Area', floorShown(runs, plans, true)),
+    // Each area has its mode, navigation and no-go lines on its line: as fields under the names of their columns, which
+    // leave the line no name of its own, or in brackets after it where there are none.
+    set ? h('div', { class: 'areas-item' }, h('dt', { hidden: '' }, 'Area'), h('dd', null, areas))
+      : runs.length > 0 ? runs.map(said) : line('Area', floorShown(runs, plans, true)),
     line('Enabled', draft === null ? flag(event.enabled)
       : yesNo('Enabled', 'plan-enabled', draft.enabled, (on) => { draft.enabled = on; })));
   if (draft === null) return h('div', { class: 'slot-form' }, h('div', { class: 'slot-lines' }, lines), picture);
@@ -4228,15 +4239,11 @@ function startToggle(mine, why, wait) {
  */
 function startMenu(mine, plans, why, hold, away) {
   const start = mine.start;
-  // A group of buttons is no one control that a label could hold, so its field is a block it names.
-  const field = (label, control) => h(control.matches('input, select') ? 'label' : 'div', { class: 'start-field' },
-    h('span', null, label), control);
   // Another floor plan minds its no-go lines where the server had the robot keep some, and another zone of the same one
   // leaves them as they are. None is no floor plan of `plans`, so it minds none.
   const areas = areaRows(mine, start, {
     focus: 'start',
     floors: plans.map(placeOf),
-    row: field,
     nogoFor: (floor) => Boolean(plans.find((plan) => plan.rank_uuid === floor)?.nogo),
     changed: () => {},
     away,
@@ -4279,7 +4286,7 @@ function startMenu(mine, plans, why, hold, away) {
       app.querySelector('[data-focus="can_start"]')?.focus();
     },
   },
-  areas.rows,
+  areas,
   plans.length === 0 && h('p', { class: 'hint' }, 'No floor plans yet: a map is made one on the Maps tab.'),
   h('div', { class: 'slot-tools' }, button));
 }
