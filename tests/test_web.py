@@ -25,6 +25,7 @@ from deorbit.config import Config
 from deorbit.mqtt import Mqtt
 from deorbit.server import Server
 from deorbit.web import Web, WebError
+from tests.test_journal import numbered, written
 from tests.test_server import Robot, ServerTestCase, signed_login
 from tests.test_store import MAP
 
@@ -3350,6 +3351,27 @@ class LogTests(WebTestCase):
         self.assertIn(f"const LOGS_MAX = {web._MAX_LOGS};", script.decode())
         listed = re.search(r"^const LOG_TYPES = (.*);$", script.decode(), re.M)[1]
         self.assertEqual(tuple(re.findall(r"\['(\w+)',", listed)), LOG_TYPES)
+
+    async def test_journal(self) -> None:
+        await self.start()
+        robot, _ = await self.login()
+        data = written(*numbered(300))
+        url, other = await self.offered(robot, {"path": "/var/log/journal/system.journal"}, self.OTHER)
+        address = f"/api/journal?{self.BOARD1}&log_id={url['log_id']}"
+        self.assertEqual((await self.fetch(address))[0], 404)  # it has not come yet
+        self.assertEqual((await self.put(url["url"], data), await self.put(other["url"], b"abc")), (200, 200))
+        answer = await self.api(address)
+        self.assertEqual((len(answer["entries"]), answer["entries"][-1]["message"], answer["before"], answer["total"]),
+                         (200, "line 299", 100, 300))
+        answer = await self.api(f"{address}&before=100&priority=3&search=EVEN")
+        self.assertEqual([entry["message"] for entry in answer["entries"]], [f"line {n}" for n in range(100) if n % 8 in (0, 2)])
+        for more in ("before=0", "before=x", "priority=8", "priority=-1"):
+            self.assertEqual((await self.fetch(f"{address}&{more}"))[0], 400, more)
+        status, _, body = await self.fetch(f"/api/journal?{self.BOARD1}&log_id={other['log_id']}")
+        self.assertEqual((status, json.loads(body)), (400, {"error": "the file is not a systemd journal"}))
+        self.assertEqual((await self.fetch(address.replace("board1", "board0")))[0], 404)
+        self.web._config.diagnostics = False
+        self.assertEqual((await self.fetch(address))[0], 404)
 
     async def test_no_more_files_than_asked_for(self) -> None:
         await self.start()

@@ -76,7 +76,7 @@ The web UI lists robots and shows each one's state, events and maps as pictures.
 - name robots and maps (only this server knows names), delete a map from this server, delete a robot;
 - promote an uploaded map to a floor plan, replace or demote one, and draw zones and no-go lines on it;
 - ask a robot what it says of itself (state, abilities, Wi-Fi, firmware update) and show the raw answer;
-- ask a robot for its log files of some days, and download or delete the ones that came;
+- ask a robot for its log files of some days, download or delete the ones that came, and read a systemd journal among them;
 - bind a robot to this server over WebUSB.
 
 Home Assistant gets the robots over MQTT discovery: a vacuum (start, pause, stop, return home, locate, fan speed as mode), sensors, alerts and notifications as events, zones as rooms. The UI shows whether the server is connected to the broker.
@@ -105,6 +105,7 @@ What has met a real robot (firmware 1.7.0); everything else only the tests' scri
 | `services.py` | replies to robot-originated services |
 | `store.py` | SQLite: states, heartbeats, events, maps, floor plans, tracks, names, identities, log files |
 | `uploads.py` | log files: which are expected, their URLs, receiving, keeping and deleting them |
+| `journal.py` | reads the entries of a systemd journal file |
 | `server.py` | TLS listener, one live session per robot, deleting a robot |
 | `commands.py` | builds and checks what the web UI and Home Assistant send: commands, schedule events, settings, questions to a robot of itself, floor plans, zones and no-go lines |
 | `mqtt.py` | Home Assistant over an MQTT broker |
@@ -165,6 +166,15 @@ The robot protocol is not HTTP: a persistent TLS connection carrying frames of a
 - The answer to a `PUT` is exactly 200, only once the file and its row are written. A file goes to `<log_id>.part`, then `<log_id>.log`, in the directory named after the database with `.logs`; no name comes from the wire. Leftover `.part` files are deleted at startup. At most `SIZE_MAX` (256 MB) a file, a larger one being listed as failed, and `_FILES_MAX` a list (mine). `Content-Length` is required, chunked refused. A refusal (`_Early`) is followed by reading and dropping the rest of the request, or the connection would be reset and the robot not see the status.
 - A file that arrived is received whatever the robot says later: the spec has a lost answer followed by a failure report.
 - Files are never deleted by age, only by hand or with the robot: `Server.delete` removes them before the rows, so a failure leaves the robot listed.
+
+### Journals among the log files (`journal.py`, `Web._journal`, `journalView` in the page)
+
+- The user asked for a journal log viewer in the Logs section. An opened row of a file that arrived and whose path ends in `.journal` or `.journal~` has it under its facts: a level, a search, and the entries oldest first and scrolled to the end, as `journalctl` has them, with Show older above them (the layout is mine).
+- The spec says nothing of journals; the format is systemd's public one. Read on the server, as a browser has no XZ. Only the older format is read (the incompatible flag for XZ and no other): what a `system.journal` the user had on 2026-12-27 is in. Any other flag is refused with a 400, and the file can still be downloaded.
+- That file's 765 entries were all read, checked by counts, times and priorities alone: a real journal may hold traces of the robot's software, so do not print or read its messages (clean-room rule). The tests make their own (`written` in `test_journal.py`).
+- `read` goes back from the end: at most `ENTRIES` (200) entries an answer and `_SCAN_MAX` looked at, so a search may answer with none and a `before` to go on from. It runs in a thread on an `mmap`. Every offset is checked; an entry that cannot be read is counted in `unread`, which the page shows.
+- An entry's time is when the journal took it, by the robot's clock. Entries without a priority are left out by any level.
+- The viewer's node is kept in the view's `journals` by `log_id` and moved into each redrawn page, as a map's picture is, so it is no part of what `drawRobot` compares; `settle` puts its scroll place back.
 
 ### Web server (`web.py`)
 
@@ -296,7 +306,7 @@ The robot protocol is not HTTP: a persistent TLS connection carrying frames of a
 - The run, one timeline (user): "Current run", then "Last run", with the floor plan's name; Started by, Size (while it is under way of the finished areas), Duration (user; of the last run alone, by its map, as a floor plan's), Paused for; a pill when returning to base. In time order the `AUTONOMY` steps reached (those at -1 are left out; the first says whether on the base; Active cleaning session only where no areas are known), and the areas, each with its mode and navigation to the right of its name and its time, and with no size and no state pill (user). Every node has an icon; an area's is its state's (`next` an hourglass, words in the `title`) on its zone's colour (user). No start time in the heading, the timeline having it (user); so its first line has the date where that is not today. Hollow and with no time: areas not started and, while under way, the docking to come.
 - Its picture: under way, the floor plan's with the zone being cleaned filled, those done faint with a ✓, those to come outlined, and of the map only floor, walls and base, as its own run's cleaned cells and robot would pass for this one's; afterwards the run's own map, whole.
 - Times: `dated`, written by hand as `01.01.2000 12:30` (not locale), in events, maps and a map's start; `moment` (`when` then `dated`) in the Connection popover; `when` ("5 min ago") elsewhere; every time has `fullTime` as its `title`.
-- Tables (`table`): one design with column names for events, maps and schedule. A row opens on a press anywhere but its buttons, with no arrow; its buttons are icons in a last column.
+- Tables (`table`): one design with column names for events, maps and schedule. A row opens on a press anywhere but its buttons, with no arrow; its buttons are icons in a last column. In the table of log files one row is open at a time, and a row that opens is scrolled to the top of the window, under the bar (user), or as far as the page goes; the journal box is as high as that leaves (mine).
 - Toasts: bottom right, newest lowest; success fades after `TOAST_MS`, failure stays until closed; one per key (`report`). The server out of reach is a single toast. A changed page version is a toast with Reload.
 - Popovers: a confirmation has a heading naming the act, the question, Keep (focused) and the danger answer.
 - Events: no explanation; `robots.error_codes` yellow Warning for `warning`, red Error for `error`/`critical`; an Answer green for a code 200–299, red otherwise.
@@ -343,9 +353,10 @@ What `web.py` answers besides `static/`, all JSON. The README does not mention i
 | `/api/robot?vendor=V&serial=S` | `robot` with `state_json`; latest 25 `events`, 10 `maps` and 25 `logs`, newest first, or `events=N` (≤ 1000), `maps=N` (≤ 100) and `logs=N` (≤ 1000), with `more`/`more_maps`/`more_logs`; all `floorplans`, last accepted first; `floorplan_maps`, older maps those were made of (empty when `more_maps` is false); the `tracks`; `map_names` (`rank_uuid`, `name`); or 404 |
 | `/api/map?vendor=V&serial=S&id=N` | one map whole as `map`, or 404 |
 | `/api/log?vendor=V&serial=S&log_id=L` | the log file itself, as an attachment, or 404 |
+| `/api/journal?vendor=V&serial=S&log_id=L` | the last 200 `entries` of a log file that is a systemd journal, oldest first (`at`, `priority`, `source`, `unit`, `pid`, `message`), with `before` (`null` at the start of the file), `total` and `unread`; `before=N` goes on from there, `priority=0`–`7` gives those at least that urgent, `search=TEXT` those with the text in message, source or unit; 400 for a file that is no such journal, 404, 503 |
 | `/api/setup` | `address` (`public_address`, empty for none) and `ca` (text of `ca.crt` or `null`) |
 
-`/api/robots` and `/api/robot` also give `now`, `version`, and `home_assistant`: `null` without `mqtt_host`, else `connected` and `error`. `/api/robot` gives `diagnostics` too: with it `false`, `logs` is empty and `/api/ask`, `/api/logs`, `/api/log` and `/api/log_delete` are 404.
+`/api/robots` and `/api/robot` also give `now`, `version`, and `home_assistant`: `null` without `mqtt_host`, else `connected` and `error`. `/api/robot` gives `diagnostics` too: with it `false`, `logs` is empty and `/api/ask`, `/api/logs`, `/api/log`, `/api/log_delete` and `/api/journal` are 404.
 
 A robot is its `robots` columns, its `name` or `null`, what `info.robot` gave (`robot_serial`, `firmware`) with the `model` and `model_code` read from it, each `null` when not known, the fields below, and `session`: `null` or `address`, `firmware`, `since`. Booleans are 1/0, objects and arrays JSON text, a missing field `null`.
 
@@ -420,6 +431,7 @@ sqlite3 data/deorbit.db "SELECT map_json ->> '$.map.rank_binary' FROM maps WHERE
 
 - `test_server.py` is end-to-end: a scripted `Robot` talks to a real `Server` over TLS on an ephemeral port, certificates and a robot key generated once per class. `ServerTestCase.start(**overrides)` takes `Config` overrides (e.g. short `heartbeat_interval`, `idle_timeout`); `login()` returns the wire-side `Robot` and server-side `Session`. Each test has its own database file. `start` silences `Session._identify` unless the class sets `IDENTIFY`, as `IdentityTests` does, so that `info.robot` is not the first thing every scripted robot is sent. `ConsoleTests` checks log lines through `assertLogs`.
 - `test_config.py` calls `main()` through a helper that patches out `_serve`, `logging.basicConfig` and `local_address`; `LocalAddressTests` tests the latter with a mocked socket.
+- `test_journal.py` reads journals it writes itself, whole, cut off and damaged.
 - `test_store.py` drives a `Store` directly and checks the file through a second connection.
 - `test_web.py` runs `Web` beside the `Server` and speaks raw HTTP, so it can send malformed requests and choose `Host` and `Origin`; `api()` fails on JSON a browser would refuse. Tests where the robot answers rely on in-order handling to show a refused request sent it nothing. A file that refuses writes is made with a trigger through a second connection. Tests that delete a robot use `registry()`, a copy of the shared key directory.
 - `test_mqtt.py` connects an `Mqtt` to the test's own `Broker`, MQTT 3.1.1 as far as aiomqtt uses it, able to act as Home Assistant and drop connections, so no Mosquitto is needed.

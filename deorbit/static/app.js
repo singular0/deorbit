@@ -1112,9 +1112,12 @@ function drawBind(mine) {
  * stop for the Tab key, which `focus` names to the keyboard's focus. `open` is
  * the view's set of the rows that are open, by `id`. A row that is `dim` is
  * set quieter than the others, and one that is `pinned` is open and cannot be
- * shut, as a row is while the form it opens on is being filled in.
+ * shut, as a row is while the form it opens on is being filled in. Where one
+ * row of the table is open at a time, `alone` has what shuts each row that is
+ * open, by `id`: a row that opens shuts the others, and goes to the top of the
+ * window, as far as the page can be scrolled.
  */
-function entry(columns, open, tooled, { id, focus, cells, tools, detail, dim, pinned }) {
+function entry(columns, open, tooled, alone, { id, focus, cells, tools, detail, dim, pinned }) {
   const width = columns.length + (tooled ? 1 : 0);
   const opened = pinned || open.has(id);
   // The detail is laid out when the row is first opened: most rows never are.
@@ -1123,12 +1126,20 @@ function entry(columns, open, tooled, { id, focus, cells, tools, detail, dim, pi
   const toggle = () => {
     if (pinned) return;
     const shown = !open.has(id);
+    if (shown && alone) for (const shut of [...alone.values()]) shut();
     if (shown) open.add(id);
     else open.delete(id);
     if (shown && !under.hasChildNodes()) under.append(...detail());
     below.hidden = !shown;
     row.setAttribute('aria-expanded', String(shown));
+    if (!alone) return;
+    if (shown) {
+      alone.set(id, toggle);
+      // Under the bar, which the stylesheet leaves room for.
+      row.scrollIntoView({ block: 'start' });
+    } else alone.delete(id);
   };
+  if (opened) alone?.set(id, toggle);
   const row = h('tr', {
     class: 'entry-row',
     tabindex: '0',
@@ -1158,9 +1169,10 @@ function entry(columns, open, tooled, { id, focus, cells, tools, detail, dim, pi
  * `entry` takes one. `label` names it to a screen reader. It has a column for
  * the buttons of its rows where any row has some. A table that is `fit` has
  * columns as wide as what is in them, where the others are as wide as the
- * stylesheet says.
+ * stylesheet says. One that is `single` has one row open at a time.
  */
-function table(label, columns, open, rows, fit = false) {
+function table(label, columns, open, rows, { fit = false, single = false } = {}) {
+  const alone = single ? new Map() : null;
   const tooled = rows.some((row) => row.tools);
   // Over the buttons of a row, which need no name to the eye, and as wide as the most a row has.
   const tools = tooled && h('th', { class: 'cell-tools', scope: 'col', 'aria-label': 'Actions' });
@@ -1169,7 +1181,7 @@ function table(label, columns, open, rows, fit = false) {
     h('thead', null, h('tr', null,
       columns.map(([title, kind]) => h('th', { class: `cell-${kind}`, scope: 'col' }, title)),
       tools)),
-    rows.map((row) => entry(columns, open, tooled, row)));
+    rows.map((row) => entry(columns, open, tooled, alone, row)));
 }
 
 // How many of a list a robot's page asks for at first and then more each time
@@ -3618,7 +3630,7 @@ function schedulePanel(mine, body) {
       && h('p', { class: 'plan-note warn' }, 'The robot says that its schedule as a whole is off, which nothing here can change.'),
     shown !== null && events.length === 0 && !adding && h('p', { class: 'plan-note' }, none('No events.')),
     events.length > 0
-      && table('Schedule', SCHEDULE_COLUMNS, mine.openSlots, events.map((event, n) => slot(mine, robot, event, n, plans)), true),
+      && table('Schedule', SCHEDULE_COLUMNS, mine.openSlots, events.map((event, n) => slot(mine, robot, event, n, plans)), { fit: true }),
     adding && scheduleForm(mine, robot, plans, null, plan.form, 'plan-add'),
   ], { wide: true, tools });
 }
@@ -3967,7 +3979,142 @@ function dropLogsButton(mine, row) {
   }, icon('trash'), row === null && label);
 }
 
-/** A log file as a row of the table. Opened, it has what the robot said of it. */
+// The log files the server can read the entries of: those of the systemd journal, which a robot has among its system logs.
+const JOURNAL = /\.journal~?$/;
+
+// What a journal can be cut down to, by the priority the server is to go by, each with its label.
+const JOURNAL_LEVELS = [['', 'Everything'], ['6', 'Info and above'], ['4', 'Warnings and errors'], ['3', 'Errors only']];
+
+// What the priorities of the entries are called, from 0 on.
+const PRIORITIES = ['emergency', 'alert', 'critical', 'error', 'warning', 'notice', 'info', 'debug'];
+
+/** An entry of a journal as a line: when it was written, by what, and what it says, in the tone of its priority. */
+function journalLine({ at, priority, source, unit, pid, message: text }) {
+  const time = Date.parse(at);
+  const tone = priority === null ? '' : priority <= 3 ? ' bad' : priority === 4 ? ' warn' : priority === 7 ? ' quiet' : '';
+  const facts = [PRIORITIES[priority], unit, pid && `PID ${pid}`].filter(Boolean).join(' · ');
+  const seconds = String(new Date(time).getSeconds()).padStart(2, '0');
+  return h('div', { class: `journal-line${tone}` },
+    h('time', { datetime: at, title: fullTime(time) }, `${numeric(time)}:${seconds}`), ' ',
+    h('span', { class: 'journal-source', title: facts }, source ?? '—'), ' ',
+    h('span', { class: 'journal-text' }, text));
+}
+
+/**
+ * The entries of the journal that the log file `id` is, the latest at the end,
+ * as journalctl has them, under the fields that choose which. A file that has
+ * arrived does not change, so it is read when its row is first opened and then
+ * only for what is asked of it here. The node is no part of what is drawn: it
+ * is kept in the view, as the picture of a map is, and moved into each new page.
+ */
+function journalView(mine, id) {
+  const known = mine.journals.get(id);
+  if (known) {
+    known.settle();
+    return known.node;
+  }
+  // `before` is where the entries before those shown start; `top` how far down the reader is, or null at the end.
+  const job = { level: '', search: '', before: null, turn: 0, waiting: false, top: null };
+  const lines = h('div');
+  const note = h('span', { class: 'journal-note', role: 'status' });
+  const more = h('button', {
+    class: 'button',
+    type: 'button',
+    hidden: '',
+    'data-focus': `journal-more-${id}`,
+    onclick: () => { if (!job.waiting) read(job.before); },
+  });
+  const box = h('div', {
+    class: 'code journal-box',
+    tabindex: '0',
+    role: 'region',
+    'aria-label': 'Journal entries',
+    'data-focus': `journal-${id}`,
+    onscroll: () => {
+      // One that is out of the page, or in a row that is shut, is at no place.
+      if (box.clientHeight > 0) job.top = box.scrollTop + box.clientHeight >= box.scrollHeight - 2 ? null : box.scrollTop;
+    },
+  }, h('div', { class: 'journal-more' }, more), lines);
+  // A node that is moved loses its place, and has one again only once it is in the page.
+  const settle = () => requestAnimationFrame(() => { box.scrollTop = job.top ?? box.scrollHeight; });
+
+  /** Read the last entries there are, or with `before` those that come before the ones shown. */
+  async function read(before = null) {
+    const turn = ++job.turn;
+    job.waiting = true;
+    hold(more, true);
+    note.textContent = 'Reading…';
+    const asked = { ...mine.robot, log_id: id, search: job.search };
+    if (job.level !== '') asked.priority = job.level;
+    if (before !== null) asked.before = before;
+    const [status, answer] = await ask(`api/journal?${new URLSearchParams(asked)}`, new AbortController(), FETCH_TIMEOUT_MS);
+    // Something else was asked for since.
+    if (turn !== job.turn) return;
+    job.waiting = false;
+    hold(more, false);
+    if (status !== 200) {
+      // What is shown would not be what the fields say, unless it is older entries that failed to come.
+      if (before === null) lines.replaceChildren();
+      job.before = before;
+      more.hidden = false;
+      more.textContent = 'Try again';
+      note.textContent = answer?.error ?? 'no answer from the server';
+      return;
+    }
+    const below = box.scrollHeight - box.scrollTop;
+    const added = answer.entries.map(journalLine);
+    if (before === null) lines.replaceChildren(...added);
+    else lines.prepend(...added);
+    job.before = answer.before;
+    job.unread = (before === null ? 0 : job.unread) + answer.unread;
+    // A button that goes would take the keyboard's focus with it.
+    if (answer.before === null && document.activeElement === more) box.focus({ preventScroll: true });
+    more.hidden = answer.before === null;
+    more.textContent = 'Show older';
+    const count = lines.childElementCount;
+    note.textContent = [
+      count > 0 ? `${count} of ${answer.total} entries` : answer.before === null ? 'No such entries' : 'No such entries among the latest',
+      job.unread > 0 && `${job.unread} could not be read`,
+    ].filter(Boolean).join(' · ');
+    // The end of what was asked for, or else what was in sight before the older ones came over it.
+    if (before === null) job.top = null;
+    else if (box.clientHeight > 0) job.top = Math.max(0, box.scrollHeight - below);
+    settle();
+  }
+
+  let typing = 0;
+  const node = h('div', { class: 'journal' },
+    h('div', { class: 'journal-tools' },
+      h('select', {
+        'aria-label': 'Level',
+        'data-focus': `journal-level-${id}`,
+        onchange: ({ target }) => {
+          job.level = target.value;
+          read();
+        },
+      }, JOURNAL_LEVELS.map(([value, label]) => h('option', { value }, label))),
+      h('input', {
+        type: 'search',
+        placeholder: 'Search',
+        'aria-label': 'Search the journal',
+        'data-focus': `journal-search-${id}`,
+        oninput: ({ target }) => {
+          // Once the reader has stopped typing.
+          clearTimeout(typing);
+          typing = setTimeout(() => {
+            job.search = target.value.trim();
+            read();
+          }, 300);
+        },
+      }),
+      note),
+    box);
+  mine.journals.set(id, { node, settle });
+  read();
+  return node;
+}
+
+/** A log file as a row of the table. Opened, it has what the robot said of it, and the entries of one that is a journal. */
 function logRow(mine, row) {
   const [tone, glyph, text] = LOG_STATES.get(row.state) ?? ['quiet', 'file', String(row.state)];
   const download = row.state === 'received' && h('a', {
@@ -3988,7 +4135,7 @@ function logRow(mine, row) {
       ['Last changed', dayText(row.modified)],
       ['Received', row.received_at ? dated(row.received_at) : none()],
       ...(row.error ? [['Error', row.error]] : []),
-    ])],
+    ]), row.state === 'received' && JOURNAL.test(row.path) && journalView(mine, row.log_id)].filter(Boolean),
   };
 }
 
@@ -4035,7 +4182,7 @@ function logsPanel(mine, { robot, logs, more_logs: more }) {
   return [
     panel('Get logs from the robot', form, { wide: true }),
     panel('Log files', [
-      logs.length > 0 ? table('Log files', LOG_COLUMNS, mine.openLogs, logs.map((row) => logRow(mine, row))) : none('Nothing yet.'),
+      logs.length > 0 ? table('Log files', LOG_COLUMNS, mine.openLogs, logs.map((row) => logRow(mine, row)), { single: true }) : none('Nothing yet.'),
       older(mine, 'logs', more),
     ], { wide: true, tools: logs.length > 0 && h('div', { class: 'panel-tools' }, dropLogsButton(mine, null)) }),
   ];
@@ -5036,10 +5183,13 @@ function draw(mine, data, build, hold = true) {
   const at = document.activeElement;
   const focus = at?.dataset?.focus;
   const caret = at?.matches('input[type="text"]') ? [at.selectionStart, at.selectionEnd] : null;
+  // Without them, or a journal, the old page may be too short for where it is scrolled to, so that is put back after.
+  const from = scrollY;
   const page = build();
   if (mine.drawn === null) page.classList.add('enter');
   mine.drawn = drawn;
   app.replaceChildren(page);
+  if (scrollY !== from) scrollTo(0, from);
   const next = focus && app.querySelector(`[data-focus="${CSS.escape(focus)}"]`);
   next?.focus({ preventScroll: true });
   if (caret && next?.matches('input[type="text"]')) next.setSelectionRange(...caret);
@@ -5220,6 +5370,8 @@ function navigate() {
     openSlots: new Set(),
     openLogs: new Set(),
     drawings: new Map(),
+    // The journals among the log files that were opened, by `log_id`: the node each is shown in, and what puts it back in its place.
+    journals: new Map(),
     // Whether the server has yet to answer the renaming of the robot, whose name is entered in a popover.
     naming: { waiting: false },
     // Whether the server has yet to answer the renaming of a map, whose name is entered in a popover.

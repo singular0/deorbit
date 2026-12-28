@@ -58,7 +58,7 @@ reports is stored in a database on your machine.
 | Notifications | 🟡 | Shown in the history only; nothing goes to a phone or by e-mail. |
 | Name robots and maps | ✅ | Names are kept on the server only. |
 | Delete a robot and all its data | ✅ | |
-| Download the robot's own log files | ✅ | Off by default: turn on `diagnostics` in [Settings](#settings). |
+| Download the robot's own log files, and read its system journal | ✅ | Off by default: turn on `diagnostics` in [Settings](#settings). |
 | Robot settings | 🟡 | No sounds or factory reset. |
 | Find the robot by sound | ✅ | |
 | Firmware updates | ❌ | Firmware updates will not be supported. |

@@ -1598,6 +1598,11 @@ td.cell-clock {
   opacity: 0.55;
 }
 
+/* A row that is scrolled to the top stops under the bar. */
+.entry-row {
+  scroll-margin-top: 61px;
+}
+
 /* What a row opens on. */
 .entry-detail > td {
   padding: 4px 0 16px;
@@ -1937,6 +1942,8 @@ td.cell-clock {
 .area-line > select,
 .setting-form dd > select,
 .setting-form dd > input:not(.switch),
+.journal-tools > select,
+.journal-tools > input,
 .popover-form > input,
 .popover-field > input,
 .popover-field > select {
@@ -2235,6 +2242,85 @@ td.cell-clock {
 /* Save, under the fields of the settings. */
 .setting-form > .slot-tools {
   margin-top: 16px;
+}
+
+/* ---- A journal among the log files of one robot ---- */
+
+.journal {
+  margin-top: 16px;
+}
+
+.journal-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.journal-tools > input {
+  flex: 0 1 260px;
+  min-width: 0;
+}
+
+.journal-note {
+  color: var(--faint);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+/* What is left of the window under the bar, the row and what is over it, so that the row can be scrolled to the top even
+   where it is the last. A height and not a limit to it, or the page would jump with every search. Its place is kept by
+   the script. */
+.entry-detail .journal-box {
+  height: max(320px, calc(100vh - 345px));
+  max-height: none;
+  font-size: var(--text-label);
+  overflow-anchor: none;
+}
+
+.journal-more {
+  display: flex;
+  justify-content: center;
+}
+
+.journal-more > .button {
+  margin-bottom: 12px;
+  font-family: var(--sans);
+}
+
+/* The time, what wrote it, and what it says, whose further lines stay under its first. */
+.journal-line {
+  display: grid;
+  grid-template-columns: max-content 16ch minmax(0, 1fr);
+  gap: 0 1.5ch;
+}
+
+.journal-line > time {
+  color: var(--faint);
+}
+
+.journal-source {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.journal-text {
+  color: var(--tone, inherit);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .journal-line {
+    grid-template-columns: max-content minmax(0, 1fr);
+    margin-bottom: 6px;
+  }
+
+  .journal-text {
+    grid-column: 1 / -1;
+  }
 }
 
 /* ---- What a robot is asked of itself ---- */

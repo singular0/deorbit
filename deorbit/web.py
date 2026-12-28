@@ -1,4 +1,4 @@
-"""Web UI: a plain HTTP listener that shows the robots in the database with their events and maps, names a robot and its maps, sends it commands, reads and changes its schedule and its settings, asks it what it says of itself, has it keep and drop floor plans and their zones and no-go lines, has it upload its log files, which it takes, and deletes it, one of its maps or its log files."""
+"""Web UI: a plain HTTP listener that shows the robots in the database with their events and maps, names a robot and its maps, sends it commands, reads and changes its schedule and its settings, asks it what it says of itself, has it keep and drop floor plans and their zones and no-go lines, has it upload its log files, which it takes and of which it shows the journals, and deletes it, one of its maps or its log files."""
 
 import asyncio
 import hashlib
@@ -21,6 +21,7 @@ from urllib.parse import parse_qs
 
 from .auth import RobotId, model
 from .commands import ZONES_MAX, command, floorplan, log_upload, question, restored, scheduled, scheduling, settings, track
+from .journal import JournalError, read
 from .session import Session, describe
 from .store import StoreError, now
 
@@ -80,7 +81,7 @@ _MAX_ID = 2**63 - 1
 _MAX_NAME = 64
 
 # What only the Logs and Debug tabs ask for, which are there with the ``diagnostics`` setting on.
-_DIAGNOSTICS = frozenset({"/api/ask", "/api/logs", "/api/log", "/api/log_delete"})
+_DIAGNOSTICS = frozenset({"/api/ask", "/api/logs", "/api/log", "/api/log_delete", "/api/journal"})
 
 # What the path of a URL that a robot is given for a log file starts with. The rest is the secret that lets it send one there.
 _UPLOADS = "/logs/"
@@ -374,6 +375,8 @@ class Web:
                     file.close()
                     return start
                 return _Download(start, file)
+            elif path == "/api/journal":
+                status, kind, body = await self._journal(query)
             else:
                 status, kind, body = self._route(path, query)
         except StoreError as exc:
@@ -765,6 +768,30 @@ class Web:
         """The log file the query names, by the path the robot has it under, or ``None`` when it is not here."""
         asked = parse_qs(query)
         return self._uploads.open(_named(asked), asked.get("log_id", [""])[0])
+
+    async def _journal(self, query: str) -> tuple[int, str, bytes]:
+        """The last entries of the log file the query names, a systemd journal, or the last ``before`` some entry, of those it asks for."""
+        asked = parse_qs(query)
+        before = _number(asked, "before", _MAX_ID) if "before" in asked else None
+        level = asked.get("priority", [None])[0]
+        if ("before" in asked and before is None) or (level is not None and not re.fullmatch("[0-7]", level)):
+            return 400, _JSON, _json({"error": "before must be the number of an entry, and priority 0 to 7"})
+        found = self._open_log(query)
+        if found is None:
+            return 404, _JSON, _json({"error": "no such log file on the server"})
+
+        def entries() -> dict[str, object]:
+            with found[1] as file:
+                return read(file, before=before, priority=None if level is None else int(level), search=asked.get("search", [""])[0])
+
+        try:
+            # Not inline: the robots would wait for a large file.
+            return 200, _JSON, _json(await asyncio.to_thread(entries))
+        except JournalError as exc:
+            return 400, _JSON, _json({"error": str(exc)})
+        except OSError as exc:
+            log.error("web UI: a log file cannot be read: %s", describe(exc))
+            return 503, _JSON, _json({"error": "the log file could not be read"})
 
     async def _delete_logs(self, query: str) -> tuple[int, str, bytes]:
         """Delete the robot's log file that the query names, or all of them where it says so. The robot keeps its own."""
